@@ -1,4 +1,5 @@
 using Cove.Core.Entities;
+using Cove.Core.Events;
 using Cove.Core.Interfaces;
 using Cove.Data;
 using Cove.DuplicateManager;
@@ -43,6 +44,12 @@ internal static class SearchRegressionTests
         await db.Database.ExecuteSqlRawAsync("UPDATE videos SET MaxDuration = 60");
         db.ChangeTracker.Clear();
         var jobs = new CapturingJobs();
+        foreach (var type in new[] { "scan", "identify", "bulk-scrape", "duplicate-cover-index", "duplicate-search" })
+        {
+            var completed = new JobEvent(EventType.ScanCompleted, type, "", 1);
+            Check(DuplicateManagerExtension.ShouldRefresh(completed, jobs) == !type.StartsWith("duplicate-"),
+                $"Unexpected cover refresh for {type}.");
+        }
         var queued = await new DuplicateSearchJobService(db, jobs, null!).StartAsync(
             new JobOwner("user:1"), null, new DuplicateSearchStartRequest("title"), null, CancellationToken.None);
         Check(jobs.Owner?.Key == "user:1", "Search job owner was not preserved.");
@@ -132,7 +139,8 @@ internal static class SearchRegressionTests
         db.ChangeTracker.Clear();
         Check((await db.DuplicateSearches.AsNoTracking().SingleAsync(row => row.Id == coverSearch.SearchId)).MatchType == "titleCover",
             "Cover filter was not persisted.");
-        var coverExecution = new DuplicateSearchExecutionService(db, jobs, new CoveConfiguration(), covers);
+        var cacheDir = Directory.CreateTempSubdirectory("cover-test-").FullName;
+        var coverExecution = new DuplicateSearchExecutionService(db, jobs, new CoveConfiguration(), covers, new CoverIndex(cacheDir));
         await coverExecution.ExecuteAsync(coverSearch.SearchId, durationIds, new SilentProgress(), CancellationToken.None);
         var coverGroups = await db.DuplicateSearchGroups.AsNoTracking().Where(group => group.SearchId == coverSearch.SearchId)
             .Select(group => group.Items.Select(item => item.VideoId).OrderBy(id => id).ToArray()).ToArrayAsync();
@@ -147,6 +155,29 @@ internal static class SearchRegressionTests
             .Select(item => item.VideoId).Order().ToArrayAsync();
         Check(unfilteredIds.SequenceEqual(Enumerable.Range(351, 7)), "Disabled cover filter changed title matches.");
         Console.WriteLine("Optional cover-content filtering, separate uploads, missing covers and duration bounds passed.");
+
+        await db.Database.ExecuteSqlRawAsync("UPDATE videos SET Title = NULL, MaxDuration = 650 WHERE Id = 358");
+        var byCover = await searchService.StartAsync(null, null,
+            new DuplicateSearchStartRequest("cover", DurationDiff: 0, MinimumTitleLength: 100), durationIds, CancellationToken.None);
+        await coverExecution.ExecuteAsync(byCover.SearchId, durationIds, new SilentProgress(), CancellationToken.None);
+        var byCoverGroups = await db.DuplicateSearchGroups.AsNoTracking().Where(group => group.SearchId == byCover.SearchId)
+            .Select(group => group.Items.Select(item => item.VideoId).OrderBy(id => id).ToArray()).ToArrayAsync();
+        Check(byCoverGroups.Length == 2 && byCoverGroups.Any(group => group.SequenceEqual([351, 352, 358]))
+            && byCoverGroups.Any(group => group.SequenceEqual([353, 354])), "Cover search depended on title or duration.");
+
+        var index = new CoverIndex(cacheDir);
+        var before = covers.ReadCount;
+        var cached = await index.ReadAsync(["cover-a", "other-cover"], covers, true, new SilentProgress(), default, prune: true);
+        Check(cached.Count == 2 && covers.ReadCount == before, "Cache was not persistent.");
+        var original = await index.ReadAsync(["art"], covers, false, new SilentProgress(), default);
+        Check(original["art"].Visual == null, "Disabled pHash was calculated.");
+        var upgraded = await index.ReadAsync(["art", "art-copy"], covers, true, new SilentProgress(), default);
+        Check(upgraded["art"].Exact != upgraded["art-copy"].Exact && upgraded["art"].Visual.HasValue
+            && upgraded["art"].Visual == upgraded["art-copy"].Visual, "Visually identical images failed to match.");
+        var clusters = DuplicateSearchExecutionService.CoverClusters([([1,2], 0UL), ([3], 255UL), ([4], 511UL)], 8, default)
+            .Select(c => c.ToArray()).ToArray();
+        Check(clusters.Length == 2 && clusters[0].SequenceEqual([1,2,3]), "Cover similarity chained beyond threshold.");
+        Directory.Delete(cacheDir, true);
 
         var chunks = DuplicateSearchExecutionService.SplitOversizedGroups([Enumerable.Range(1, 1001)]);
         Check(chunks.All(chunk => chunk.Length <= 50 && chunk.Contains(1)), "Large groups did not share a protected keeper.");
@@ -176,6 +207,16 @@ internal static class SearchRegressionTests
             ReadCount++;
             if (id == "unreadable-cover") throw new IOException("Unreadable cover");
             if (id == "missing-cover") return Task.FromResult<(Stream, string)?>(null);
+            if (id.StartsWith("art"))
+            {
+                using var image = new SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.L8>(32, 32);
+                for (int x = 0; x < 32; x++) image[x, x] = new((byte)(x * 7));
+                var stream = new MemoryStream();
+                image.Save(stream, new SixLabors.ImageSharp.Formats.Png.PngEncoder());
+                if (id == "art-copy") stream.WriteByte(0);
+                stream.Position = 0;
+                return Task.FromResult<(Stream, string)?>((stream, "image/png"));
+            }
             var bytes = id == "other-cover" ? new byte[] { 9, 8, 7 } : new byte[] { 1, 2, 3 };
             return Task.FromResult<(Stream, string)?>((new MemoryStream(bytes), "image/jpeg"));
         }
@@ -192,7 +233,7 @@ internal static class SearchRegressionTests
             string? resultUrl = null, bool exclusive = true) { Owner = owner; return "search-job"; }
         public bool Cancel(string jobId) => false;
         public bool ReorderQueued(string jobId, string? beforeJobId) => false;
-        public JobInfo? GetJob(string jobId) => null;
+        public JobInfo? GetJob(string jobId) => new(jobId, jobId, "", JobStatus.Completed, 1, null, DateTime.UtcNow, DateTime.UtcNow, null);
         public IReadOnlyList<JobInfo> GetAllJobs() => [];
         public IReadOnlyList<JobInfo> GetJobHistory() => [];
     }

@@ -10,7 +10,8 @@ public sealed record DuplicateSearchStartRequest(
     IReadOnlyList<DuplicateKeeperRule>? KeeperRules = null,
     bool CompareSameFolder = true,
     int MinimumTitleLength = 0,
-    bool HideDifferentCovers = false);
+    bool HideDifferentCovers = false,
+    bool IncludeCoverPhash = false);
 
 public sealed record DuplicateSearchStarted(Guid SearchId, string JobId, int CandidateCount);
 

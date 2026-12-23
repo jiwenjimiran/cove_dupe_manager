@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.10 - 2026-12-23
+
+- Add Same cover video matching independent of title and duration difference.
+- Cache fingerprints in SQLite and build or refresh the index through Cove Jobs.
+- Add optional automatic updates and visual cover matching with a default distance of 8.
+
 ## 2.1.9 - 2026-10-12
 
 - Add an optional Hide results with different covers checkbox to video Same title matching.

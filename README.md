@@ -43,7 +43,7 @@ Duplicate Manager replaces Cove's built-in Duplicate Finder with workflows for r
 - Saved metadata-transfer defaults, including checked-by-default missing-value copying and optional conflict overwriting
 - Defaults under `Settings -> Extensions -> Installed -> Duplicate Manager`
 
-Version 2.1.9 requires Cove `1.5.1` or newer with the duplicate review migrations applied. Older Cove versions should keep using 2.0.3. Starting a deletion job uses Cove's authenticated extension API, so normal Cove video and image permissions remain in effect; the queued work then runs on Cove's server.
+Version 2.1.10 requires Cove `1.5.1` or newer with the duplicate review migrations applied. Older Cove versions should keep using 2.0.3. Starting a deletion job uses Cove's authenticated extension API, so normal Cove video and image permissions remain in effect; the queued work then runs on Cove's server.
 
 ## Build
 
@@ -65,7 +65,7 @@ Create an installable ZIP:
 .\scripts\package.ps1
 ```
 
-The package is written to `artifacts\io.github.jiwenjimiran.duplicate-manager-2.1.9.zip`.
+The package is written to `artifacts\io.github.jiwenjimiran.duplicate-manager-2.1.10.zip`.
 
 ## Upgrade from 1.6.0 or older
 
@@ -84,7 +84,7 @@ installation. This does not affect Cove video metadata or source files.
 
 1. Open Cove and go to `Settings -> Extensions -> Installed`.
 2. Choose **Install from URL**.
-3. Paste the direct URL for `io.github.jiwenjimiran.duplicate-manager-2.1.9.zip` from the GitHub release.
+3. Paste the direct URL for `io.github.jiwenjimiran.duplicate-manager-2.1.10.zip` from the GitHub release.
 4. Enable the extension if Cove does not enable it automatically, then reload Cove.
 5. Open Cove's existing **Duplicate Finder**. The extension replaces that page.
 
@@ -110,6 +110,23 @@ Cove's folder scoping, ignored-pair handling, cancellation, durable result reten
 bounded persisted groups. Search candidate counts, estimated memory, comparison counts,
 and result-group counts do not have admission caps. Large searches can take longer and
 use more actual server and browser memory. The metadata field/path validation remains.
+
+### Cover index
+
+In Duplicate Manager settings, choose **Save and build cover index**. Monitor or cancel
+the job in Cove Jobs. Run it again to resume from committed batches. Automatic updates
+are opt-in. The extension waits 15 seconds after scan, identification, scraping or video
+changes, then queues an incremental refresh. A full refresh checks saved cover IDs,
+prunes obsolete entries and reads only uncached images or those needing a pHash.
+Fingerprints live in the extension data directory in `covers-v1.sqlite`. No covers are copied.
+
+**Build cover pHash index** defaults on. Under Same cover, enable **Also display cover
+pHash matches** for visual matches within the chosen Hamming distance (default 8).
+Review visual matches before cleanup. Cover searches fill missing index entries in
+the search job. The first run may take time on large libraries. Unsupported image
+formats still participate in exact matching.
+
+By default, **Same cover** groups videos with byte-identical saved Cove covers regardless of title or duration difference. Missing and unreadable covers are skipped. Folder scope and minimum length still apply.
 
 Video title matching supports a minimum normalized title length (integer characters, default 0)
 and a maximum duration delta (seconds, default 10). It compares the longest file duration

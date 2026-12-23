@@ -85,6 +85,8 @@ test("normalizes settings and supports custom page sizes", () => {
 
 test("normalizes all Cove duplicate match types", () => {
   assert.equal(normalizeSettings({ matchType: "title" }).matchType, "title");
+  assert.equal(normalizeSettings({ matchType: "cover" }).matchType, "cover");
+  assert.equal(normalizeSettings({ mediaType: "photos", matchType: "cover" }).matchType, "fingerprint");
   assert.equal(normalizeSettings({ matchType: "remoteid" }).matchType, "remoteid");
   assert.equal(normalizeSettings({ matchType: "duration" }).matchType, "duration");
   assert.equal(duplicateSearchFromUrl(duplicateSearchToUrl("", { matchType: "duration" })).settings.matchType, "duration");
@@ -433,6 +435,19 @@ test("core job result URLs retain their saved search identity", () => {
   assert.equal(parsed.searchId, "saved-search");
   const restored = duplicateSearchFromUrl(duplicateSearchToUrl("?search=saved-search", DEFAULT_SETTINGS));
   assert.equal(restored.searchId, "saved-search");
+});
+
+test("cover similarity is opt-in and independent of video pHash", () => {
+  const defaults = normalizeSettings({ matchType: "cover" });
+  assert.equal(defaults.buildCoverPhashIndex, true);
+  assert.equal(defaults.includeCoverPhash, false);
+  assert.equal(defaults.coverPhashDistance, 8);
+  const url = duplicateSearchToUrl("", { ...defaults, includeCoverPhash: true, coverPhashDistance: 6 });
+  const restored = normalizeSettings(duplicateSearchFromUrl(url).settings);
+  assert.equal(restored.includeCoverPhash, true);
+  assert.equal(restored.coverPhashDistance, 6);
+  assert.equal(restored.phashDistance, 8);
+  assert.equal(normalizeSettings({...restored, buildCoverPhashIndex: false}).includeCoverPhash, false);
 });
 
 test("title filters normalize and survive search URLs", () => {

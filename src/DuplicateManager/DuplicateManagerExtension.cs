@@ -23,7 +23,7 @@ public sealed partial class DuplicateManagerExtension : IExtension, IUIExtension
 
     public string Id => ExtensionId;
     public string Name => "Duplicate Manager";
-    public string Version => "2.1.9";
+    public string Version => "2.1.10";
     public string? Description => "Safe, explainable duplicate review and cleanup for Cove videos and images.";
     public string? Author => "jiwenji";
     public string? Url => "https://github.com/jiwenjimiran/cove_dupe_manager";
@@ -34,6 +34,8 @@ public sealed partial class DuplicateManagerExtension : IExtension, IUIExtension
 
     public void ConfigureServices(IServiceCollection services, ExtensionContext context)
     {
+        services.AddSingleton(new CoverIndex(Path.Combine(context.DataDirectory, ExtensionId)));
+        services.AddSingleton<Func<CancellationToken, Task<DuplicateManagerSettings>>>(LoadSettingsAsync);
         services.AddSingleton<DuplicateDeletionJobService>();
         services.AddScoped<Search.DuplicateSearchJobService>();
         services.AddScoped<Search.DuplicateSearchExecutionService>();
@@ -92,6 +94,7 @@ public sealed partial class DuplicateManagerExtension : IExtension, IUIExtension
         }).RequireCovePermission("videos.write");
 
         MapMergeEndpoints(endpoints);
+        MapCoverJobs(endpoints);
         MapSearchEndpoints(endpoints);
     }
 
@@ -130,6 +133,10 @@ public sealed class DuplicateManagerSettings
     public double MaxDurationDelta { get; set; } = 10;
     public int MinimumTitleLength { get; set; } = 0;
     public double TitleDurationDelta { get; set; } = 10;
+    public bool AutoUpdateCoverIndex { get; set; }
+    public bool BuildCoverPhashIndex { get; set; } = true;
+    public bool IncludeCoverPhash { get; set; }
+    public int CoverPhashDistance { get; set; } = 8;
     public bool HideDifferentCovers { get; set; } = false;
     public double ExactDurationDelta { get; set; } = 0;
     public bool CompareSameFolder { get; set; } = true;
@@ -149,16 +156,17 @@ public sealed class DuplicateManagerSettings
         var isNewInstall = value is null;
         var settings = value ?? new DuplicateManagerSettings();
         settings.MediaType = settings.MediaType?.Trim().ToLowerInvariant() == "photos" ? "photos" : "videos";
-        settings.MatchType = settings.MatchType?.Trim().ToLowerInvariant() is "phash" or "title" or "filename" or "remoteid" or "duration"
+        settings.MatchType = settings.MatchType?.Trim().ToLowerInvariant() is "phash" or "title" or "filename" or "remoteid" or "duration" or "cover"
             ? settings.MatchType.Trim().ToLowerInvariant()
             : "fingerprint";
-        if (settings.MediaType == "photos" && (settings.MatchType is "remoteid" or "duration"))
+        if (settings.MediaType == "photos" && (settings.MatchType is "remoteid" or "duration" or "cover"))
             settings.MatchType = "fingerprint";
         if (settings.MediaType == "videos" && settings.MatchType == "filename")
             settings.MatchType = "fingerprint";
         settings.FingerprintAlgorithm = settings.FingerprintAlgorithm?.Trim().ToLowerInvariant() is "md5" or "oshash"
             ? settings.FingerprintAlgorithm.Trim().ToLowerInvariant()
             : "any";
+        settings.CoverPhashDistance = Math.Clamp(settings.CoverPhashDistance, 0, 64);
         settings.PhashDistance = Math.Clamp(settings.PhashDistance, 0, 64);
         settings.MaxDurationDelta = Math.Clamp(settings.MaxDurationDelta, 0, 86_400);
         settings.MinimumTitleLength = Math.Clamp(settings.MinimumTitleLength, 0, 4096);

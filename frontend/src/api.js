@@ -289,7 +289,8 @@ export async function findDuplicates(options, {
 } = {}) {
   const body = {
     matchType: options.matchType,
-    distance: options.matchType === "phash" ? options.phashDistance : 0,
+    distance: options.matchType === "cover" ? options.coverPhashDistance ?? 8 : options.matchType === "phash" ? options.phashDistance : 0,
+    includeCoverPhash: options.matchType === "cover" && options.includeCoverPhash === true,
     durationDiff: options.matchType === "duration" ? options.exactDurationDelta ?? 0 : options.matchType === "title" ? options.titleDurationDelta ?? 10 : options.maxDurationDelta,
     compareSameFolder: options.compareSameFolder !== false,
     minimumDuration: options.minimumDuration || 0,

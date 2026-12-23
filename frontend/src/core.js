@@ -8,6 +8,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   minimumTitleLength: 0,
   titleDurationDelta: 10,
   hideDifferentCovers: false,
+  autoUpdateCoverIndex: false,
+  buildCoverPhashIndex: true,
+  includeCoverPhash: false,
+  coverPhashDistance: 8,
   compareSameFolder: true,
   minimumDuration: 0,
   pageSize: 25,
@@ -22,7 +26,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 });
 
 const SEARCH_PARAM_NAMES = Object.freeze([
-  "match", "media", "algorithm", "maxDistance", "durationDelta", "exactDelta", "titleLength", "titleDelta", "sameCover", "sameFolder", "minLength", "folderMode", "folder", "groups", "page", "query",
+  "match", "media", "algorithm", "maxDistance", "durationDelta", "exactDelta", "titleLength", "titleDelta", "sameCover", "coverVisual", "coverDistance", "sameFolder", "minLength", "folderMode", "folder", "groups", "page", "query",
 ]);
 
 // Keep this aligned with Cove's VideoPlayer compatibility fallback. These containers are
@@ -56,7 +60,7 @@ export function normalizeSettings(value) {
   const mediaType = incoming.mediaType === "photos" ? "photos" : "videos";
   const allowedMatches = mediaType === "photos"
     ? ["fingerprint", "phash", "title", "filename"]
-    : ["fingerprint", "phash", "title", "remoteid", "duration"];
+    : ["fingerprint", "phash", "title", "remoteid", "duration", "cover"];
   return {
     ...DEFAULT_SETTINGS,
     ...incoming,
@@ -68,6 +72,10 @@ export function normalizeSettings(value) {
     exactDurationDelta: clampNumber(incoming.exactDurationDelta, 0, 86400, 0),
     minimumTitleLength: Math.floor(clampNumber(incoming.minimumTitleLength, 0, 4096, 0)),
     titleDurationDelta: clampNumber(incoming.titleDurationDelta, 0, 86400, 10),
+    autoUpdateCoverIndex: incoming.autoUpdateCoverIndex === true,
+    buildCoverPhashIndex: incoming.buildCoverPhashIndex !== false,
+    includeCoverPhash: incoming.includeCoverPhash === true && incoming.buildCoverPhashIndex !== false,
+    coverPhashDistance: Math.trunc(clampNumber(incoming.coverPhashDistance, 0, 64, 8)),
     hideDifferentCovers: incoming.hideDifferentCovers === true,
     compareSameFolder: incoming.compareSameFolder !== false,
     minimumDuration: clampNumber(incoming.minimumDuration, 0, 86400000, 0),
@@ -98,6 +106,8 @@ export function duplicateSearchFromUrl(search) {
   if (params.has("exactDelta")) patch.exactDurationDelta = params.get("exactDelta");
   if (params.has("sameFolder")) patch.compareSameFolder = params.get("sameFolder") !== "false";
   if (params.has("titleLength")) patch.minimumTitleLength = params.get("titleLength");
+  if (params.has("coverVisual")) patch.includeCoverPhash = params.get("coverVisual") === "true";
+  if (params.has("coverDistance")) patch.coverPhashDistance = params.get("coverDistance");
   if (params.has("sameCover")) patch.hideDifferentCovers = params.get("sameCover") === "true";
   if (params.has("titleDelta")) patch.titleDurationDelta = params.get("titleDelta");
   if (params.has("minLength")) patch.minimumDuration = params.get("minLength");
@@ -121,6 +131,8 @@ export function duplicateSearchToUrl(search, settings, page = 1, filterQuery = "
   params.set("exactDelta", String(normalized.exactDurationDelta));
   params.set("sameFolder", String(normalized.compareSameFolder));
   params.set("titleLength", String(normalized.minimumTitleLength));
+  params.set("coverVisual", String(normalized.includeCoverPhash));
+  params.set("coverDistance", String(normalized.coverPhashDistance));
   params.set("sameCover", String(normalized.hideDifferentCovers));
   params.set("titleDelta", String(normalized.titleDurationDelta));
   params.set("minLength", String(normalized.minimumDuration));
@@ -172,7 +184,7 @@ export function prepareGroups(apiGroups, options) {
   const settings = normalizeSettings(options);
   // Duration and title candidates are scoped and partitioned by the server.
   // Preserve its duration bounds and folder boundaries.
-  if (["duration", "title"].includes(settings.matchType))
+  if (["duration", "title", "cover"].includes(settings.matchType))
     return (apiGroups || []).map(uniqueVideos).filter((group) => group.length > 1);
   const paths = settings.includedPaths.map(normalizePath).filter(Boolean);
   const scoped = (apiGroups || [])

@@ -258,6 +258,7 @@ test("background duplicate requests pass match options and scope to Cove", async
     await findDuplicates({ matchType: "remoteid", folderMode: "exclude", includedPaths: ["/trash"] });
     await findDuplicates({ matchType: "duration", exactDurationDelta: 0.1, compareSameFolder: true });
     await findDuplicates({ matchType: "duration", exactDurationDelta: 0.2, compareSameFolder: false });
+    await findDuplicates({ matchType: "cover", includeCoverPhash: true, coverPhashDistance: 5 });
   } finally { globalThis.fetch = originalFetch; }
   assert.equal(bodies[0].matchType, "title");
   assert.deepEqual(bodies[0].includePaths, ["/library"]);
@@ -272,6 +273,8 @@ test("background duplicate requests pass match options and scope to Cove", async
   assert.equal(bodies[2].compareSameFolder, true);
   assert.equal(bodies[3].durationDiff, 0.2);
   assert.equal(bodies[3].compareSameFolder, false);
+  assert.equal(bodies[4].includeCoverPhash, true);
+  assert.equal(bodies[4].distance, 5);
 });
 
 test("photo search passes the selected match and folder scope", async () => {

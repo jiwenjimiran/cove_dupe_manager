@@ -4,7 +4,7 @@ import {
   ChevronRight, Columns2, Copy, Folder, Loader2, Pause, Play, RefreshCw, RotateCcw,
   Save, Search, Settings2, Trash2, X,
 } from "@cove/runtime/lucide-react";
-import { cancelDuplicateSearch, findDuplicateImages, findDuplicates, findPhotoDuplicates, loadFolders, loadSettings, loadTranscodeResolutions, mediaUrls, saveSettings } from "./api.js";
+import { request, cancelDuplicateSearch, findDuplicateImages, findDuplicates, findPhotoDuplicates, loadFolders, loadSettings, loadTranscodeResolutions, mediaUrls, saveSettings } from "./api.js";
 import {
   DEFAULT_SETTINGS, RULE_LABELS, autoSelectForDeletion, chooseKeeper, comparisonPlayback,
   deletionProgress, duplicateSearchFromUrl, duplicateSearchToUrl, filterGroups, formatBytes,
@@ -15,6 +15,22 @@ import { clearSession, getSession } from "./session.js";
 import { buildDeletionQueue, removeVideoIdsFromGroups, runDeletionJob, runImageBatchDeletionJob } from "./deletionJob.js";
 
 const { useEffect, useMemo, useRef, useState } = React;
+
+function CoverControls({ settings, update }) {
+  return <>
+    <label className="dm-checkbox-row dm-folder-match">
+      <input type="checkbox" checked={settings.includeCoverPhash} disabled={!settings.buildCoverPhashIndex}
+        onChange={event => update({ includeCoverPhash: event.target.checked })} />
+      <span>Also display cover pHash matches<small>{settings.buildCoverPhashIndex
+        ? "Include visually similar covers. Review before deleting."
+        : "Enable Build cover pHash index in extension settings."}</small></span>
+    </label>
+    {settings.includeCoverPhash && <label><span>Maximum cover pHash distance</span>
+      <input type="number" min="0" max="64" step="1" value={settings.coverPhashDistance}
+        onChange={event => update({ coverPhashDistance: Number(event.target.value) })} />
+    </label>}
+  </>;
+}
 
 function confirmDurationMatch() {
   return window.confirm("Duration matching compares file lengths within the chosen delta. Unrelated videos can have similar lengths and will be grouped together. Review every match carefully before deleting anything. Continue?");
@@ -127,10 +143,12 @@ export function DuplicateManagerPage({ onNavigate }) {
           const include = progress.includePaths || [], exclude = progress.excludePaths || [];
           const restoredType = String(progress.matchType).toLowerCase();
           searchSettings = normalizeSettings({ ...searchSettings,
-            matchType: restoredType === "durationfolder" ? "duration" : restoredType === "titlecover" ? "title" : restoredType,
+            matchType: restoredType === "durationfolder" ? "duration" : restoredType === "titlecover" ? "title" : restoredType === "coverphash" ? "cover" : restoredType,
+            includeCoverPhash: restoredType === "coverphash",
+            coverPhashDistance: restoredType === "coverphash" ? progress.distance : searchSettings.coverPhashDistance,
             hideDifferentCovers: restoredType === "titlecover",
             compareSameFolder: restoredType === "durationfolder" ? true : restoredType === "duration" ? false : searchSettings.compareSameFolder,
-            phashDistance: progress.distance,
+            phashDistance: restoredType === "phash" ? progress.distance : searchSettings.phashDistance,
             maxDurationDelta: restoredType === "phash" ? progress.durationDiff : searchSettings.maxDurationDelta,
             exactDurationDelta: restoredType.startsWith("duration") ? progress.durationDiff : searchSettings.exactDurationDelta,
             minimumTitleLength: restoredType.startsWith("title") ? progress.distance : searchSettings.minimumTitleLength,
@@ -291,7 +309,7 @@ export function DuplicateManagerPage({ onNavigate }) {
     </header>
 
     <section className="dm-controls">
-      <label><span>Match type</span><select value={settings.matchType} onChange={(event) => updateSettings({ matchType: event.target.value })}><option value="fingerprint">Exact fingerprint</option><option value="phash">Visual pHash</option><option value="duration">Exact duration</option><option value="title">Same title</option><option value="remoteid">Same remote ID</option></select></label>
+      <label><span>Match type</span><select value={settings.matchType} onChange={(event) => updateSettings({ matchType: event.target.value })}><option value="fingerprint">Exact fingerprint</option><option value="phash">Visual pHash</option><option value="duration">Exact duration</option><option value="title">Same title</option><option value="cover">Same cover</option><option value="remoteid">Same remote ID</option></select></label>
       <label><span>Find duplicates in</span><select value={settings.mediaType} onChange={(event) => updateSettings({ mediaType: event.target.value })}><option value="videos">Videos</option><option value="photos">Photos</option></select></label>
       {settings.matchType === "fingerprint" && <label><span>Algorithm</span><select value={settings.fingerprintAlgorithm} onChange={(event) => updateSettings({ fingerprintAlgorithm: event.target.value })}><option value="any">MD5 or OSHash</option><option value="md5">MD5 only</option><option value="oshash">OSHash only</option></select></label>}
       {settings.matchType === "phash" && <>
@@ -302,6 +320,7 @@ export function DuplicateManagerPage({ onNavigate }) {
         <label><span>Duration delta (sec)</span><input type="number" min="0" step="any" value={settings.exactDurationDelta} onChange={(event) => updateSettings({ exactDurationDelta: Number(event.target.value) })} /></label>
         <label className="dm-checkbox-row dm-folder-match"><input type="checkbox" checked={settings.compareSameFolder} onChange={(event) => updateSettings({ compareSameFolder: event.target.checked })} /><span>Compare files only at same level<small>Match files in the same immediate parent folder.</small></span></label>
       </>}
+      {settings.matchType === "cover" && <CoverControls settings={settings} update={updateSettings} />}
       {settings.mediaType === "videos" && settings.matchType === "title" && <>
         <label><span>Minimum title length</span><input type="number" min="0" max="4096" step="1" value={settings.minimumTitleLength} onChange={(event) => updateSettings({ minimumTitleLength: Number(event.target.value) })} /></label>
         <label className="dm-checkbox-row"><input type="checkbox" checked={settings.hideDifferentCovers} onChange={(event) => updateSettings({ hideDifferentCovers: event.target.checked })} /><span>Hide results with different covers<small>Require identical saved cover contents. Missing covers are excluded.</small></span></label>
@@ -1037,17 +1056,27 @@ export function DuplicateManagerSettingsPanel() {
   function moveRule(index, delta) { const rules = [...settings.keeperRules]; const target = index + delta; if (target < 0 || target >= rules.length) return; [rules[index], rules[target]] = [rules[target], rules[index]]; update({ keeperRules: rules }); }
   function removeRule(index) { update({ keeperRules: settings.keeperRules.filter((_, itemIndex) => itemIndex !== index) }); }
   async function save() { setSaving(true); setMessage(""); try { setSettings(normalizeSettings(await saveSettings(settings))); setMessage("Settings saved."); } catch (reason) { setMessage(reason.message); } finally { setSaving(false); } }
+  async function buildIndex() {
+    setSaving(true);
+    setMessage("");
+    try {
+      setSettings(normalizeSettings(await saveSettings(settings)));
+      await request("/api/ext/duplicate-manager/cover-index", { method: "POST" });
+    } catch (error) { setMessage(error.message); }
+    finally { setSaving(false); }
+  }
   if (loading) return <div className="dm-settings-loading"><Loader2 className="dm-spin" />Loading Duplicate Manager settings</div>;
   const availableRules = Object.keys(RULE_LABELS).filter((rule) => !settings.keeperRules.includes(rule));
   return <div className="dm-settings">
     <div className="dm-settings-heading"><div><h3><Settings2 size={19} />Duplicate Manager</h3><p>Defaults used when the improved Duplicate Finder opens.</p></div><button className="dm-primary" disabled={saving} onClick={save}>{saving ? <Loader2 className="dm-spin" size={16} /> : <Save size={16} />}Save</button></div>
     <div className="dm-settings-grid">
-      <label><span>Default match type</span><select value={settings.matchType} onChange={(event) => update({ matchType: event.target.value })}><option value="fingerprint">Exact fingerprint</option><option value="phash">Visual pHash</option>{settings.mediaType === "videos" && <option value="duration">Exact duration</option>}<option value="title">{settings.mediaType === "photos" ? "Same title (or filename if untitled)" : "Same title"}</option>{settings.mediaType === "photos" && <option value="filename">Same filename</option>}{settings.mediaType === "videos" && <option value="remoteid">Same remote ID</option>}</select></label>
+      <label><span>Default match type</span><select value={settings.matchType} onChange={(event) => update({ matchType: event.target.value })}><option value="fingerprint">Exact fingerprint</option><option value="phash">Visual pHash</option>{settings.mediaType === "videos" && <option value="duration">Exact duration</option>}<option value="title">{settings.mediaType === "photos" ? "Same title (or filename if untitled)" : "Same title"}</option>{settings.mediaType === "photos" && <option value="filename">Same filename</option>}{settings.mediaType === "videos" && <option value="cover">Same cover</option>}{settings.mediaType === "videos" && <option value="remoteid">Same remote ID</option>}</select></label>
       <label><span>Find duplicates in</span><select value={settings.mediaType} onChange={(event) => update({ mediaType: event.target.value })}><option value="videos">Videos</option><option value="photos">Photos</option></select></label>
       {settings.matchType === "fingerprint" && <label><span>Exact algorithm</span><select value={settings.fingerprintAlgorithm} onChange={(event) => update({ fingerprintAlgorithm: event.target.value })}><option value="any">MD5 or OSHash</option><option value="md5">MD5</option><option value="oshash">OSHash</option></select></label>}
       {settings.matchType === "phash" && <label><span>Maximum pHash distance</span><input type="number" min="0" max="64" value={settings.phashDistance} onChange={(event) => update({ phashDistance: Number(event.target.value) })} /></label>}
       {settings.mediaType === "videos" && settings.matchType === "phash" && <label><span>Duration delta</span><input type="number" min="0" value={settings.maxDurationDelta} onChange={(event) => update({ maxDurationDelta: Number(event.target.value) })} /></label>}
       {settings.mediaType === "videos" && settings.matchType === "duration" && <label><span>Duration delta (sec)</span><input type="number" min="0" step="any" value={settings.exactDurationDelta} onChange={(event) => update({ exactDurationDelta: Number(event.target.value) })} /></label>}
+      {settings.matchType === "cover" && <CoverControls settings={settings} update={update} />}
       {settings.mediaType === "videos" && settings.matchType === "title" && <>
         <label><span>Minimum title length</span><input type="number" min="0" max="4096" step="1" value={settings.minimumTitleLength} onChange={(event) => update({ minimumTitleLength: Number(event.target.value) })} /></label>
         <label className="dm-checkbox-row"><input type="checkbox" checked={settings.hideDifferentCovers} onChange={(event) => update({ hideDifferentCovers: event.target.checked })} /><span>Hide results with different covers<small>Require identical saved cover contents. Missing covers are excluded.</small></span></label>
@@ -1060,6 +1089,17 @@ export function DuplicateManagerSettingsPanel() {
     {settings.mediaType === "photos" && <section><h4>Photo keeper</h4><p>The recommended keeper has the highest resolution. At equal resolution, the smaller file wins. Missing metadata is copied during cleanup.</p></section>}
     {settings.mediaType === "videos" && <section><h4>Ranking mode</h4><p>Balanced explains codec-aware quality decisions; custom uses your ordered rules.</p><select value={settings.rankingMode} onChange={(event) => update({ rankingMode: event.target.value })}><option value="balanced">Balanced quality (recommended)</option><option value="custom">Custom rule order</option></select></section>}
     {settings.mediaType === "videos" && <section><h4>Preferred codecs</h4><p>Used by custom ranking, best to worst.</p><input value={settings.preferredCodecs.join(", ")} onChange={(event) => update({ preferredCodecs: event.target.value.split(",").map((value) => value.trim()).filter(Boolean) })} /></section>}
+    <section>
+      <h4>Cover index</h4>
+      <p>Index saved covers across the library. Cove Jobs shows progress and lets you cancel. Run again to resume.</p>
+      <label className="dm-checkbox-row"><input type="checkbox" checked={settings.autoUpdateCoverIndex}
+        onChange={event => update({ autoUpdateCoverIndex: event.target.checked })} />
+        <span>Automatically update after scans, identification and scraping jobs</span></label>
+      <label className="dm-checkbox-row"><input type="checkbox" checked={settings.buildCoverPhashIndex}
+        onChange={event => update({ buildCoverPhashIndex: event.target.checked })} />
+        <span>Build cover pHash index<small>Enables visual matching. Exact fingerprints are always indexed.</small></span></label>
+      <button className="dm-primary" disabled={saving} onClick={buildIndex}>Save and build cover index</button>
+    </section>
     <section><h4>Default folder scope</h4><p>Search all folders, only selected folders, or everything except selected folders.</p><FolderScopeControl settings={settings} onChange={update} onPick={() => setFolderOpen(true)} settingsView /></section>
     {settings.mediaType === "videos" && <section><h4>Metadata transfer</h4><p>Defaults used when confirming bulk deletion.</p><label className="dm-checkbox-row"><input type="checkbox" checked={settings.copyMissingMetadata} onChange={(event) => update({ copyMissingMetadata: event.target.checked })} /><span><strong>Copy missing metadata from deleted files</strong><small>Merge missing editable metadata, relationships, ratings, markers, and cover artwork into the keeper. Segments copy when video lengths differ by at most one second.</small></span></label><label className="dm-checkbox-row"><input type="checkbox" checked={settings.overwriteConflictingMetadata} disabled={!settings.copyMissingMetadata} onChange={(event) => update({ overwriteConflictingMetadata: event.target.checked })} /><span><strong>Overwrite conflicting metadata</strong><small>Prefer metadata from deleted files when both videos have a value.</small></span></label></section>}
     {settings.mediaType === "videos" && settings.rankingMode === "custom" && <section><h4>Keeper priority</h4><p>Rules are evaluated top to bottom.</p><div className="dm-rule-list">{settings.keeperRules.map((rule, index) => <div key={rule}><span>{index + 1}. {RULE_LABELS[rule]}</span><div><button className="dm-icon-button" disabled={index === 0} onClick={() => moveRule(index, -1)}><ArrowUp size={15} /></button><button className="dm-icon-button" disabled={index === settings.keeperRules.length - 1} onClick={() => moveRule(index, 1)}><ArrowDown size={15} /></button><button className="dm-icon-button" onClick={() => removeRule(index)}><X size={15} /></button></div></div>)}</div>{availableRules.length > 0 && <select value="" onChange={(event) => event.target.value && update({ keeperRules: [...settings.keeperRules, event.target.value] })}><option value="">Add tie-break rule...</option>{availableRules.map((rule) => <option key={rule} value={rule}>{RULE_LABELS[rule]}</option>)}</select>}</section>}

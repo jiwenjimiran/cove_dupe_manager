@@ -14,4 +14,8 @@
     <ProjectReference AdditionalProperties="Version=$(CoveContractVersion);CoveCiVersion=true" Include="$(CoveSourceRoot)\src\Cove.Data\Cove.Data.csproj" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.12" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.12" />
+    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
+  </ItemGroup>
 </Project>

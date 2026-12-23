@@ -40,6 +40,7 @@ public sealed class DuplicateSearchJobService(
             matchType = "durationFolder";
         if (matchType == "title" && request.HideDifferentCovers)
             matchType = "titleCover";
+        if (matchType == "cover" && request.IncludeCoverPhash) matchType = "coverPhash";
         var search = new DuplicateSearch
         {
             OwnerKey = owner?.Key,
@@ -128,6 +129,7 @@ public sealed class DuplicateSearchJobService(
         => matchType?.Trim().ToLowerInvariant() switch
         {
             "phash" or "visual" => "phash",
+            "cover" => "cover",
             "title" => "title",
             "duration" or "exactduration" or "exact-duration" => "duration",
             "remoteid" or "remote-id" or "remote_id" => "remoteId",
@@ -168,6 +170,7 @@ public sealed class DuplicateSearchJobService(
         "title" or "titleCover" => "title",
         "duration" => "duration",
         "durationFolder" => "duration in the same folder",
+        "cover" or "coverPhash" => "saved cover",
         "remoteId" => "remote ID",
         FilesMatchType => "files on the same video",
         _ => "file fingerprint",
@@ -178,7 +181,9 @@ public sealed class DuplicateSearchExecutionService(
     CoveContext db,
     IJobService jobService,
     CoveConfiguration config,
-    IBlobService? blobService = null)
+    IBlobService? blobService = null,
+    CoverIndex? coverIndex = null,
+    Func<CancellationToken, Task<DuplicateManagerSettings>>? loadSettings = null)
 {
     private const int QueryChunkSize = 4_000;
     private const int PersistGroupBatchSize = 250;
@@ -264,6 +269,11 @@ public sealed class DuplicateSearchExecutionService(
                 case "durationFolder":
                     progress.Report(0.1, "Comparing video durations");
                     groups = await FindDurationGroupsAsync(ids, search, ignored, memoryBudget, ct);
+                    break;
+                case "coverPhash":
+                case "cover":
+                    progress.Report(0.1, "Comparing saved video covers");
+                    groups = await FindCoverGroupsAsync(ids, search, ignored, memoryBudget, progress, ct);
                     break;
                 case "remoteId":
                     progress.Report(0.1, "Comparing remote IDs");
@@ -458,6 +468,77 @@ public sealed class DuplicateSearchExecutionService(
             }
         }
         return groups.OrderBy(group => group[0]).ToList();
+    }
+
+    private async Task<List<List<int>>> FindCoverGroupsAsync(int[] ids, DuplicateSearch search,
+        HashSet<(int Low, int High)> ignored, DuplicateSearchMemoryBudget budget,
+        IJobProgress progress, CancellationToken ct)
+    {
+        if (blobService is null || coverIndex is null)
+            throw new InvalidOperationException("Cover indexing services are unavailable.");
+        var visual = search.MatchType == "coverPhash";
+        var build = loadSettings == null || (await loadSettings(ct)).BuildCoverPhashIndex;
+        if (visual && !build)
+            throw new InvalidOperationException("Enable Build cover pHash index in Duplicate Manager settings to search similar covers.");
+        var videos = new Dictionary<int, string>();
+        foreach (var chunk in ids.Chunk(QueryChunkSize))
+        {
+            var rows = await db.Videos.AsNoTracking()
+                .Where(video => chunk.Contains(video.Id) && video.ImageBlobId != null)
+                .Select(video => new { video.Id, video.ImageBlobId }).ToListAsync(ct);
+            foreach (var row in rows)
+                if (!string.IsNullOrWhiteSpace(row.ImageBlobId)) videos[row.Id] = row.ImageBlobId;
+        }
+        var entries = await coverIndex.ReadAsync(videos.Values, blobService, build, progress, ct);
+        var exact = videos.Where(row => entries.ContainsKey(row.Value))
+            .GroupBy(row => entries[row.Value].Exact)
+            .Select(group => (Ids: group.Select(row => row.Key).ToArray(), Hash: entries[group.First().Value].Visual)).ToArray();
+        if (!visual) return GroupBuckets(exact.Select(group => group.Ids), ignored, budget);
+        progress.Report(0.76, "Comparing indexed cover pHashes");
+        return GroupBuckets(CoverClusters(exact, search.Distance, ct), ignored, budget);
+    }
+
+    // A match within d bits must differ in at most floor(d/4) bits in at least one 16-bit block.
+    // Index representatives only. Check every cluster member to prevent transitive false positives.
+    internal static IEnumerable<IEnumerable<int>> CoverClusters(
+        (int[] Ids, ulong? Hash)[] groups, int distance, CancellationToken ct)
+    {
+        var blocks = new Dictionary<int, List<int>>();
+        var masks = Enumerable.Range(0, 65536).Where(i => BitOperations.PopCount((uint)i) <= distance / 4).ToArray();
+        var clusters = new List<List<int>>();
+        for (int i = 0; i < groups.Length; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (groups[i].Hash is not ulong hash) { yield return groups[i].Ids; continue; }
+            int Key(int part) => (part << 16) | (ushort)(hash >> (16 * part));
+            IEnumerable<int> Candidates()
+            {
+                if (masks.Length * 4 >= clusters.Count)
+                {
+                    for (int c = 0; c < clusters.Count; c++) yield return c;
+                    yield break;
+                }
+                for (int part = 0; part < 4; part++)
+                    foreach (var mask in masks)
+                        if (blocks.TryGetValue(Key(part) ^ mask, out var hits))
+                            foreach (var hit in hits) yield return hit;
+            }
+            var target = Candidates().FirstOrDefault(c => clusters[c].All(j =>
+                BitOperations.PopCount(hash ^ groups[j].Hash!.Value) <= distance), -1);
+            if (target < 0)
+            {
+                target = clusters.Count;
+                clusters.Add([]);
+                for (int part = 0; part < 4; part++)
+                {
+                    var key = Key(part);
+                    if (!blocks.TryGetValue(key, out var hits)) blocks[key] = hits = [];
+                    hits.Add(target);
+                }
+            }
+            clusters[target].Add(i);
+        }
+        foreach (var cluster in clusters) yield return cluster.SelectMany(i => groups[i].Ids);
     }
 
     private static async Task<string?> ReadCoverHashAsync(IBlobService blobs, string coverId, CancellationToken ct)
