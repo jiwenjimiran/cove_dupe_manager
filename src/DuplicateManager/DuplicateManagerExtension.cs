@@ -23,7 +23,7 @@ public sealed partial class DuplicateManagerExtension : IExtension, IUIExtension
 
     public string Id => ExtensionId;
     public string Name => "Duplicate Manager";
-    public string Version => "2.1.13";
+    public string Version => "2.1.14";
     public string? Description => "Safe, explainable duplicate review and cleanup for Cove videos and images.";
     public string? Author => "jiwenji";
     public string? Url => "https://github.com/jiwenjimiran/cove_dupe_manager";
@@ -36,6 +36,7 @@ public sealed partial class DuplicateManagerExtension : IExtension, IUIExtension
     {
         services.AddSingleton(new CoverIndex(Path.GetFullPath(Path.Combine(context.DataDirectory, "..", "extension-data", ExtensionId))));
         services.AddSingleton<Func<CancellationToken, Task<DuplicateManagerSettings>>>(LoadSettingsAsync);
+        services.AddScoped<IDefaultCoverResetter, DefaultCoverResetter>();
         services.AddSingleton<DuplicateDeletionJobService>();
         services.AddScoped<Search.DuplicateSearchJobService>();
         services.AddScoped<Search.DuplicateSearchExecutionService>();
@@ -94,6 +95,7 @@ public sealed partial class DuplicateManagerExtension : IExtension, IUIExtension
         }).RequireCovePermission("videos.write");
 
         MapMergeEndpoints(endpoints);
+        MapMetadataClear(endpoints);
         MapCoverJobs(endpoints);
         MapSearchEndpoints(endpoints);
     }

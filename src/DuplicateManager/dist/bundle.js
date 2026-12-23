@@ -1070,7 +1070,7 @@ function runRegex(groups, filters, done) {
   }
   return stop;
 }
-var fields = {
+var clearFields = {
   title: "Title",
   code: "Code",
   details: "Details",
@@ -1081,22 +1081,16 @@ var fields = {
   urls: "URLs",
   remoteIds: "Remote IDs",
   organized: "Organized status",
-  spriteSheets: "Sprite sheets",
-  phash: "Video pHash",
-  videoPreviews: "Previews",
-  md5: "MD5 checksums"
+  tags: "Non-AI tags",
+  cover: "Saved cover (restore default frame)"
 };
 function describeClear(settings) {
-  const clear = [], keep = [];
-  for (const [key, label] of Object.entries(fields)) (settings[key] ? clear : keep).push(label);
-  if (settings.tags) {
-    clear.push(settings.alsoClearAiTags ? "All tags including AI" : "Non-AI tags");
-    if (!settings.alsoClearAiTags) keep.push("AI Tagging tags");
-  } else keep.push("All tags");
-  if (settings.cover) clear.push(settings.thumbnails ? "Saved cover" : "Saved cover (restore default frame)");
-  else keep.push("Saved cover");
-  if (settings.thumbnails) clear.push("All thumbnails including generated cover and VR cards");
-  else keep.push(settings.cover ? "Other thumbnails and VR cards" : "Generated cover and thumbnails");
+  const clear = [], keep = ["AI Tagging tags", "Video fingerprints", "Previews", "Sprite sheets"];
+  for (const [key, label] of Object.entries(clearFields)) {
+    if (settings[key]) clear.push(label);
+    else keep.push(key === "cover" ? "Saved cover" : label);
+  }
+  keep.push(settings.cover ? "Other thumbnails and VR cards" : "Generated cover and thumbnails");
   return { clear, keep };
 }
 async function clearAndIdentify(ids, settings, identify, onStage, send = request, wait = () => new Promise((resolve) => setTimeout(resolve, 1500))) {
@@ -1105,7 +1099,7 @@ async function clearAndIdentify(ids, settings, identify, onStage, send = request
     throw new Error("Select between 1 and 10,000 videos.");
   if (!settings || !describeClear(settings).clear.length) throw new Error("No fields selected for clearing.");
   const post = (body) => ({ method: "POST", body: JSON.stringify(body) });
-  const queued = await send("/api/ext/clear-all-metadata/clear", post({ entityIds: videoIds, settings }));
+  const queued = await send("/api/ext/duplicate-manager/videos/clear-metadata", post({ entityIds: videoIds, settings }));
   if (!queued?.jobId) throw new Error("Missing clear job ID. Check Cove Jobs before retrying.");
   onStage(identify ? "Clearing metadata. Keep this tab open until Identify is queued." : "Clearing metadata in Cove Jobs.");
   for (; ; ) {
@@ -1250,21 +1244,14 @@ function delay(milliseconds) {
 // src/index.jsx
 var { useEffect, useMemo, useRef, useState } = React;
 function MetadataDialog({ ids, onCancel, onConfirm }) {
-  const [settings, setSettings] = useState(null);
+  const [settings, setSettings] = useState(() => Object.fromEntries(Object.keys(clearFields).map((key) => [key, true])));
   const [identify, setIdentify] = useState(false);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    request("/api/ext/clear-all-metadata/settings").then((value) => {
-      if (typeof value?.tags !== "boolean" || typeof value?.cover !== "boolean") throw new Error("Missing clear settings.");
-      setSettings(value);
-    }).catch((reason) => setError("Check that Clear All Metadata is installed and enabled. " + reason.message));
-  }, []);
-  const fields2 = settings && describeClear(settings);
-  return /* @__PURE__ */ React.createElement(Modal, { title: "Clear metadata?", onClose: onCancel }, /* @__PURE__ */ React.createElement("p", null, "Clear metadata for ", /* @__PURE__ */ React.createElement("strong", null, ids.length.toLocaleString(), " selected videos"), " across all pages? Manual edits to these fields will also be lost."), error ? /* @__PURE__ */ React.createElement("p", { role: "alert" }, error) : !fields2 ? /* @__PURE__ */ React.createElement("p", null, "Loading Clear All Metadata settings...") : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", { className: "dm-dialog-message" }, /* @__PURE__ */ React.createElement("strong", null, "Clear"), " \xB7 ", fields2.clear.join(", ") || "Nothing selected"), /* @__PURE__ */ React.createElement("p", { className: "dm-dialog-message" }, /* @__PURE__ */ React.createElement("strong", null, "Keep"), " \xB7 ", ["Video records", "Media files", "Ratings", "Watch history", ...fields2.keep].join(", ")), /* @__PURE__ */ React.createElement("label", { className: "dm-checkbox-row" }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: identify, onChange: (event) => setIdentify(event.target.checked) }), /* @__PURE__ */ React.createElement("span", null, "Identify after clearing metadata", /* @__PURE__ */ React.createElement("small", null, "Use Cove Identify for these videos after clearing succeeds. Keep this tab open until Identify is queued.")))), ids.length > 1e4 && /* @__PURE__ */ React.createElement("p", null, "Clear All Metadata accepts up to 10,000 videos at once. Narrow the selection."), /* @__PURE__ */ React.createElement("div", { className: "dm-dialog-actions" }, /* @__PURE__ */ React.createElement("button", { className: "dm-secondary", onClick: onCancel }, "Cancel"), /* @__PURE__ */ React.createElement(
+  const fields = describeClear(settings);
+  return /* @__PURE__ */ React.createElement(Modal, { title: "Clear metadata?", onClose: onCancel }, /* @__PURE__ */ React.createElement("p", null, "Clear metadata for ", /* @__PURE__ */ React.createElement("strong", null, ids.length.toLocaleString(), " selected videos"), " across all pages? Manual edits to these fields will also be lost."), /* @__PURE__ */ React.createElement("div", { className: "dm-clear-fields" }, Object.entries(clearFields).map(([key, label]) => /* @__PURE__ */ React.createElement("label", { key }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: settings[key], onChange: (event) => setSettings({ ...settings, [key]: event.target.checked }) }), " ", label))), /* @__PURE__ */ React.createElement("p", { className: "dm-dialog-message" }, /* @__PURE__ */ React.createElement("strong", null, "Keep"), " \xB7 ", ["Video records", "Media files", "Ratings", "Watch history", ...fields.keep].join(", ")), /* @__PURE__ */ React.createElement("label", { className: "dm-checkbox-row" }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: identify, onChange: (event) => setIdentify(event.target.checked) }), /* @__PURE__ */ React.createElement("span", null, "Identify after clearing metadata", /* @__PURE__ */ React.createElement("small", null, "Use Cove Identify for these videos after clearing succeeds. Keep this tab open until Identify is queued."))), ids.length > 1e4 && /* @__PURE__ */ React.createElement("p", null, "Duplicate Manager accepts up to 10,000 videos at once. Narrow the selection."), /* @__PURE__ */ React.createElement("div", { className: "dm-dialog-actions" }, /* @__PURE__ */ React.createElement("button", { className: "dm-secondary", onClick: onCancel }, "Cancel"), /* @__PURE__ */ React.createElement(
     "button",
     {
       className: "dm-danger",
-      disabled: !fields2?.clear.length || ids.length > 1e4,
+      disabled: !fields?.clear.length || ids.length > 1e4,
       onClick: () => onConfirm(ids, settings, identify)
     },
     identify ? "Clear and identify" : "Clear metadata"

@@ -23,7 +23,7 @@ test("the confirmation describes the actual cover and tag policy", () => {
   assert.ok(fields.keep.includes("AI Tagging tags"));
   assert.ok(fields.clear.includes("Non-AI tags"));
   assert.ok(fields.clear.includes("Saved cover (restore default frame)"));
-  assert.ok(describeClear({ ...settings, thumbnails: true }).clear.includes("All thumbnails including generated cover and VR cards"));
+  assert.ok(describeClear({ ...settings, cover: false }).keep.includes("Generated cover and thumbnails"));
 });
 
 test("identify waits for successful clearing and receives only the deduplicated selection", async () => {
@@ -33,7 +33,7 @@ test("identify waits for successful clearing and receives only the deduplicated 
     calls.push([path, options && JSON.parse(options.body)]);
     return options ? { jobId: "job" } : { status: states.shift() };
   }, noop);
-  assert.deepEqual(calls[0], ["/api/ext/clear-all-metadata/clear", { entityIds: [1,2], settings }]);
+  assert.deepEqual(calls[0], ["/api/ext/duplicate-manager/videos/clear-metadata", { entityIds: [1,2], settings }]);
   assert.equal(calls.length, 5);
   assert.deepEqual(calls.at(-1), ["/api/metadata/identify", { videoIds: [1,2] }]);
 });
@@ -46,7 +46,7 @@ test("failed, cancelled, partial or unrequested identification never sends an id
       return calls.length === 1 ? { jobId: "abc" } : job;
     }, noop);
     if (identify) await assert.rejects(work); else await work;
-    assert.deepEqual(calls, ["/api/ext/clear-all-metadata/clear", "/api/jobs/abc"]);
+    assert.deepEqual(calls, ["/api/ext/duplicate-manager/videos/clear-metadata", "/api/jobs/abc"]);
   }
 });
 test("empty and oversized selections cannot launch library-wide actions", async () => {

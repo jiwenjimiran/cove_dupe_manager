@@ -1,5 +1,8 @@
 using Cove.Core.Entities;
 using Cove.Core.Events;
+using Cove.Data.Services;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Cove.Core.Interfaces;
 using Cove.Data;
 using Cove.DuplicateManager;
@@ -24,6 +27,26 @@ internal static class SearchRegressionTests
         await db.Database.EnsureCreatedAsync();
         db.Videos.Add(new Video { Id = 1, Title = "Video 1" });
         await db.SaveChangesAsync();
+        await using (var provider = new ServiceCollection().BuildServiceProvider())
+        await using (var coordinator = new BlobReferenceTransactionCoordinator(new BlobReferenceCoordinator(),
+            provider, NullLogger<BlobReferenceTransactionCoordinator>.Instance))
+        {
+            db.Videos.Add(new Video { Id = 200000, Title = "Wrong", Code = "keep", ImageBlobId = "saved",
+                Captions = "caption", Organized = true, Urls = [new VideoUrl { Url = "https://example.org" }] });
+            await db.SaveChangesAsync();
+            Check(await DuplicateManagerExtension.ClearAsync(db, coordinator, 200000,
+                settings: new ClearSettings { Title = true, Urls = true, Organized = true }), "Clear did not run.");
+            var cleared = await db.Videos.AsNoTracking().Include(v => v.Urls).SingleAsync(v => v.Id == 200000);
+            Check(cleared.Title == null && cleared.Code == "keep" && cleared.Captions == "caption"
+                && cleared.ImageBlobId == "saved" && !cleared.Organized && cleared.Urls.Count == 0,
+                "Selective clearing changed protected fields or left metadata behind.");
+            cleared.VideoTags = [new VideoTag { TagId = 1 }, new VideoTag { TagId = 2 }];
+            DuplicateManagerExtension.Reset(cleared, new ClearSettings { Tags = true, Cover = true }, new HashSet<int> { 2 });
+            Check(cleared.VideoTags.Single().TagId == 2 && cleared.ImageBlobId == null, "AI tag or cover reset failed.");
+            db.ChangeTracker.Clear();
+            await db.Videos.Where(v => v.Id == 200000).ExecuteDeleteAsync();
+            Console.WriteLine("Standalone metadata clearing and preserved fields passed.");
+        }
         // Clone a valid seed row in SQL so this checks the actual candidate/row boundary
         // without spending minutes in unrelated per-entity denormalization hooks.
         var connection = db.Database.GetDbConnection();

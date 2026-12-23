@@ -40,24 +40,19 @@ export function runRegex(groups, filters, done) {
   return stop;
 }
 
-const fields = {
+export const clearFields = {
   title: "Title", code: "Code", details: "Details", director: "Director", date: "Date",
   studio: "Studio", performers: "Performers", urls: "URLs", remoteIds: "Remote IDs",
-  organized: "Organized status", spriteSheets: "Sprite sheets", phash: "Video pHash",
-  videoPreviews: "Previews", md5: "MD5 checksums"
+  organized: "Organized status", tags: "Non-AI tags", cover: "Saved cover (restore default frame)"
 };
 
 export function describeClear(settings) {
-  const clear = [], keep = [];
-  for (const [key, label] of Object.entries(fields)) (settings[key] ? clear : keep).push(label);
-  if (settings.tags) {
-    clear.push(settings.alsoClearAiTags ? "All tags including AI" : "Non-AI tags");
-    if (!settings.alsoClearAiTags) keep.push("AI Tagging tags");
-  } else keep.push("All tags");
-  if (settings.cover) clear.push(settings.thumbnails ? "Saved cover" : "Saved cover (restore default frame)");
-  else keep.push("Saved cover");
-  if (settings.thumbnails) clear.push("All thumbnails including generated cover and VR cards");
-  else keep.push(settings.cover ? "Other thumbnails and VR cards" : "Generated cover and thumbnails");
+  const clear = [], keep = ["AI Tagging tags", "Video fingerprints", "Previews", "Sprite sheets"];
+  for (const [key, label] of Object.entries(clearFields)) {
+    if (settings[key]) clear.push(label);
+    else keep.push(key === "cover" ? "Saved cover" : label);
+  }
+  keep.push(settings.cover ? "Other thumbnails and VR cards" : "Generated cover and thumbnails");
   return { clear, keep };
 }
 
@@ -68,7 +63,7 @@ export async function clearAndIdentify(ids, settings, identify, onStage, send = 
     throw new Error("Select between 1 and 10,000 videos.");
   if (!settings || !describeClear(settings).clear.length) throw new Error("No fields selected for clearing.");
   const post = body => ({ method: "POST", body: JSON.stringify(body) });
-  const queued = await send("/api/ext/clear-all-metadata/clear", post({entityIds: videoIds, settings}));
+  const queued = await send("/api/ext/duplicate-manager/videos/clear-metadata", post({entityIds: videoIds, settings}));
   if (!queued?.jobId) throw new Error("Missing clear job ID. Check Cove Jobs before retrying.");
   onStage(identify ? "Clearing metadata. Keep this tab open until Identify is queued." : "Clearing metadata in Cove Jobs.");
   for (;;) {

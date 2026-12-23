@@ -25,6 +25,7 @@ public sealed partial class DuplicateManagerExtension
         var bus = services.GetRequiredService<IEventBus>();
         var jobs = services.GetRequiredService<IJobService>();
         var scopes = services.GetRequiredService<IServiceScopeFactory>();
+        if (_clearShutdown.IsCancellationRequested) _clearShutdown = new();
         stopped = false;
         subscription?.Dispose();
         subscription = bus.Subscribe(evt =>
@@ -75,7 +76,7 @@ public sealed partial class DuplicateManagerExtension
             debounce?.Cancel();
             subscription?.Dispose();
         }
-        return Task.CompletedTask;
+        return _clearShutdown.CancelAsync();
     }
 
     private string QueueIndex(IJobService jobs, IServiceScopeFactory scopes, JobOwner? owner, bool automatic)

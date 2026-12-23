@@ -180,3 +180,6 @@ button:disabled { cursor: not-allowed; opacity: .4; }
 .dm-delete-bar { flex-wrap:wrap; }
 .dm-delete-bar .dm-secondary { margin-left:auto; }
 .dm-delete-bar .dm-secondary + .dm-danger { margin-left:0; }
+
+.dm-clear-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(15rem,1fr)); gap:.65rem; padding:.85rem 0; font-size:.86rem; }
+.dm-clear-fields label { display:flex; gap:.45rem; align-items:center; }

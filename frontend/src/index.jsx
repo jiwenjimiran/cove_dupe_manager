@@ -11,33 +11,28 @@ import {
   displayPath, ensureKeeperSafety, formatDuration, formatDurationInput, groupRisk, keeperReason, metadataCopyCount, metadataCount, normalizeSettings, parseDurationInput,
   parsePageSizeInput, phashComparison, photoCleanupPlan, photoGroupKey, prepareGroups, primaryFile, selectedSummary, transcodeResolutionCandidates, validateKeeperSafety,
 } from "./core.js";
-import { blankFilters, runRegex, describeClear, clearAndIdentify } from "./review.js";
+import { blankFilters, runRegex, clearFields, describeClear, clearAndIdentify } from "./review.js";
 import { clearSession, getSession } from "./session.js";
 import { buildDeletionQueue, removeVideoIdsFromGroups, runDeletionJob, runImageBatchDeletionJob } from "./deletionJob.js";
 
 const { useEffect, useMemo, useRef, useState } = React;
 
 function MetadataDialog({ ids, onCancel, onConfirm }) {
-  const [settings, setSettings] = useState(null);
+  const [settings, setSettings] = useState(() => Object.fromEntries(Object.keys(clearFields).map(key => [key, true])));
   const [identify, setIdentify] = useState(false);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    request("/api/ext/clear-all-metadata/settings").then(value => {
-      if (typeof value?.tags !== "boolean" || typeof value?.cover !== "boolean") throw new Error("Missing clear settings.");
-      setSettings(value);
-    }).catch(reason => setError("Check that Clear All Metadata is installed and enabled. " + reason.message));
-  }, []);
-  const fields = settings && describeClear(settings);
+  const fields = describeClear(settings);
   return <Modal title="Clear metadata?" onClose={onCancel}>
     <p>Clear metadata for <strong>{ids.length.toLocaleString()} selected videos</strong> across all pages? Manual edits to these fields will also be lost.</p>
-    {error ? <p role="alert">{error}</p> : !fields ? <p>Loading Clear All Metadata settings...</p> : <>
-      <p className="dm-dialog-message"><strong>Clear</strong> &middot; {fields.clear.join(", ") || "Nothing selected"}</p>
+    <div className="dm-clear-fields">
+      {Object.entries(clearFields).map(([key, label]) => <label key={key}>
+        <input type="checkbox" checked={settings[key]} onChange={event => setSettings({ ...settings, [key]: event.target.checked })} /> {label}
+      </label>)}
+    </div>
       <p className="dm-dialog-message"><strong>Keep</strong> &middot; {["Video records", "Media files", "Ratings", "Watch history", ...fields.keep].join(", ")}</p>
       <label className="dm-checkbox-row"><input type="checkbox" checked={identify} onChange={event => setIdentify(event.target.checked)} />
         <span>Identify after clearing metadata<small>Use Cove Identify for these videos after clearing succeeds. Keep this tab open until Identify is queued.</small></span>
       </label>
-    </>}
-    {ids.length > 10000 && <p>Clear All Metadata accepts up to 10,000 videos at once. Narrow the selection.</p>}
+    {ids.length > 10000 && <p>Duplicate Manager accepts up to 10,000 videos at once. Narrow the selection.</p>}
     <div className="dm-dialog-actions"><button className="dm-secondary" onClick={onCancel}>Cancel</button>
       <button className="dm-danger" disabled={!fields?.clear.length || ids.length > 10000}
         onClick={() => onConfirm(ids, settings, identify)}>{identify ? "Clear and identify" : "Clear metadata"}</button></div>

@@ -1,6 +1,6 @@
 param(
     [string]$Configuration = "Release",
-    [string]$Version = "2.1.13",
+    [string]$Version = "2.1.14",
     [switch]$NoRestore,
     [string]$CoveSourceRoot
 )

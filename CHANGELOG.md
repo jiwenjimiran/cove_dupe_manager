@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.14 - 2026-12-23
+
+- Bundle metadata clearing in Duplicate Manager with selectable fields, automatic AI tag preservation and optional primary cover restoration. No additional extension is required.
+
 ## 2.1.13 - 2026-12-23
 
 - Add independent title and file path regex filters with inclusive and exclusive modes for Same cover.
