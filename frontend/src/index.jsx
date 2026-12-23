@@ -11,10 +11,38 @@ import {
   displayPath, ensureKeeperSafety, formatDuration, formatDurationInput, groupRisk, keeperReason, metadataCopyCount, metadataCount, normalizeSettings, parseDurationInput,
   parsePageSizeInput, phashComparison, photoCleanupPlan, photoGroupKey, prepareGroups, primaryFile, selectedSummary, transcodeResolutionCandidates, validateKeeperSafety,
 } from "./core.js";
+import { blankFilters, runRegex, describeClear, clearAndIdentify } from "./review.js";
 import { clearSession, getSession } from "./session.js";
 import { buildDeletionQueue, removeVideoIdsFromGroups, runDeletionJob, runImageBatchDeletionJob } from "./deletionJob.js";
 
 const { useEffect, useMemo, useRef, useState } = React;
+
+function MetadataDialog({ ids, onCancel, onConfirm }) {
+  const [settings, setSettings] = useState(null);
+  const [identify, setIdentify] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    request("/api/ext/clear-all-metadata/settings").then(value => {
+      if (typeof value?.tags !== "boolean" || typeof value?.cover !== "boolean") throw new Error("Missing clear settings.");
+      setSettings(value);
+    }).catch(reason => setError("Check that Clear All Metadata is installed and enabled. " + reason.message));
+  }, []);
+  const fields = settings && describeClear(settings);
+  return <Modal title="Clear metadata?" onClose={onCancel}>
+    <p>Clear metadata for <strong>{ids.length.toLocaleString()} selected videos</strong> across all pages? Manual edits to these fields will also be lost.</p>
+    {error ? <p role="alert">{error}</p> : !fields ? <p>Loading Clear All Metadata settings...</p> : <>
+      <p className="dm-dialog-message"><strong>Clear</strong> &middot; {fields.clear.join(", ") || "Nothing selected"}</p>
+      <p className="dm-dialog-message"><strong>Keep</strong> &middot; {["Video records", "Media files", "Ratings", "Watch history", ...fields.keep].join(", ")}</p>
+      <label className="dm-checkbox-row"><input type="checkbox" checked={identify} onChange={event => setIdentify(event.target.checked)} />
+        <span>Identify after clearing metadata<small>Use Cove Identify for these videos after clearing succeeds. Keep this tab open until Identify is queued.</small></span>
+      </label>
+    </>}
+    {ids.length > 10000 && <p>Clear All Metadata accepts up to 10,000 videos at once. Narrow the selection.</p>}
+    <div className="dm-dialog-actions"><button className="dm-secondary" onClick={onCancel}>Cancel</button>
+      <button className="dm-danger" disabled={!fields?.clear.length || ids.length > 10000}
+        onClick={() => onConfirm(ids, settings, identify)}>{identify ? "Clear and identify" : "Clear metadata"}</button></div>
+  </Modal>;
+}
 
 function CoverIndexPanel() {
   const [coverage, setCoverage] = useState(null);
@@ -85,6 +113,21 @@ export function DuplicateManagerPage({ onNavigate }) {
   const [searchProgress, setSearchProgress] = useState(null);
   const [error, setError] = useState("");
   const [compareGroup, setCompareGroup] = useState(null);
+  const [clearIds, setClearIds] = useState(null);
+  const [clearNotice, setClearNotice] = useState("");
+  const [clearing, setClearing] = useState(!!session.metadataPending);
+  useEffect(() => {
+    if (!clearing) return;
+    const timer = setInterval(() => {
+      if (session.metadataPending) return;
+      setClearing(false);
+      setRawGroups(session.rawGroups);
+      setSelectedIds(new Set(session.selectedIds));
+    }, 500);
+    return () => clearInterval(timer);
+  }, [clearing]);
+  const [filters, setFilters] = useState(blankFilters);
+  const [regexResult, setRegexResult] = useState(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [deleteStatus, setDeleteStatus] = useState(session.deletion?.status || "idle");
   const [deleteNotice, setDeleteNotice] = useState(session.deletion?.notice || "");
@@ -148,14 +191,33 @@ export function DuplicateManagerPage({ onNavigate }) {
 
   const preparedGroups = useMemo(() => rawGroups ? prepareGroups(rawGroups, appliedSettings || settings) : [], [rawGroups, appliedSettings]);
   const groups = useMemo(() => preparedGroups.filter((group) => !dismissedGroupKeys.has(groupKey(group))), [preparedGroups, dismissedGroupKeys]);
-  const filteredGroups = useMemo(() => filterGroups(groups, query).sort((left, right) =>
+  const coverMode = (appliedSettings || settings).matchType === "cover";
+  const filtering = coverMode && !!(filters.path || filters.title);
+  useEffect(() => {
+    if (!filtering) return;
+    let stop;
+    const timer = setTimeout(() => {
+      stop = runRegex(groups, filters, result => setRegexResult({ groups, filters, error: result.error, hits: new Set(result.ids) }));
+    }, 250);
+    return () => { clearTimeout(timer); stop?.(); };
+  }, [groups, filters, filtering]);
+  const currentRegex = regexResult?.groups === groups && regexResult.filters === filters ? regexResult : null;
+  const hits = filtering ? currentRegex?.hits : null;
+  const filteredGroups = useMemo(() => filterGroups(groups, query)
+    .filter(group => !filtering || group.some(video => hits?.has(video.id))).sort((left, right) =>
     groupRisk(right, appliedSettings || settings).score - groupRisk(left, appliedSettings || settings).score),
-  [groups, query, appliedSettings, settings]);
+  [groups, query, appliedSettings, settings, hits, filtering]);
+  const matchingIds = useMemo(() => new Set(filteredGroups.flat().map(v => v.id).filter(id => !filtering || hits?.has(id))), [filteredGroups, filtering, hits]);
+  function changeFilter(patch) {
+    setFilters(current => ({ ...current, ...patch }));
+    setPage(1);
+    setSelectedIds(new Set());
+  }
   const totalPages = Math.max(1, Math.ceil(filteredGroups.length / settings.pageSize));
   const visibleGroups = filteredGroups.slice((Math.min(page, totalPages) - 1) * settings.pageSize, Math.min(page, totalPages) * settings.pageSize);
   const summary = useMemo(() => selectedSummary(groups, selectedIds), [groups, selectedIds]);
   const unsafeGroups = useMemo(() => validateKeeperSafety(groups, selectedIds), [groups, selectedIds]);
-  const deletionPending = deleteStatus === "pending";
+  const deletionPending = deleteStatus === "pending" || clearing;
 
   useEffect(() => { if (page > totalPages) setPage(totalPages); }, [page, totalPages]);
 
@@ -167,6 +229,7 @@ export function DuplicateManagerPage({ onNavigate }) {
       durationMatchConfirmed.current = true;
     }
     setLoading(true);
+    setClearNotice("");
     setSearchProgress(null);
     setError("");
     try {
@@ -240,7 +303,7 @@ export function DuplicateManagerPage({ onNavigate }) {
       targetGroups = targetGroups.filter((group) => groupRisk(group).score < 10);
     const targetIds = new Set(targetGroups.flat().map((video) => video.id));
     const ranking = appliedSettings || settings;
-    const recommended = autoSelectForDeletion(targetGroups, ranking);
+    const recommended = [...autoSelectForDeletion(targetGroups, ranking)].filter(id => !filtering || hits?.has(id));
     setSelectedIds((current) => ensureKeeperSafety(groups,
       new Set([...current].filter((id) => !targetIds.has(id)).concat([...recommended])), ranking));
   }
@@ -260,9 +323,32 @@ export function DuplicateManagerPage({ onNavigate }) {
     session.dismissedGroupKeys = next;
   }
 
+  async function confirmClear(ids, snapshot, identify) {
+    setClearIds(null);
+    if (deletionPending || session.metadataPending) return;
+    session.metadataPending = true;
+    setClearing(true);
+    setError("");
+    setClearNotice("Queueing metadata cleanup...");
+    try {
+      const warning = await clearAndIdentify(ids, snapshot, identify, setClearNotice);
+      const remaining = removeVideoIdsFromGroups(rawGroups, ids);
+      session.rawGroups = remaining;
+      session.selectedIds = new Set();
+      setRawGroups(remaining);
+      setSelectedIds(new Set());
+      if (warning) setError(warning);
+      setClearNotice(warning ? "" : "Cleared metadata for " + ids.length + " videos. " + (identify ? "Identify queued in Cove Jobs. " : "") + "Rerun the search for updated matches.");
+    } catch (reason) {
+      setClearNotice("");
+      setSelectedIds(new Set());
+      setError(reason.message);
+    } finally { session.metadataPending = false; setClearing(false); }
+  }
+
   async function confirmDelete(options) {
     const ids = [...selectedIds];
-    if (ids.length === 0 || unsafeGroups.length > 0) return;
+    if (deletionPending || ids.length === 0 || unsafeGroups.length > 0) return;
     setConfirmOpen(false);
     setDeleteStatus("pending");
     setDeleteNotice("");
@@ -323,6 +409,8 @@ export function DuplicateManagerPage({ onNavigate }) {
     setAppliedSettings(null);
     setSelectedIds(new Set());
     setQuery("");
+    setFilters(blankFilters);
+    setClearNotice("");
     setPage(1);
     setDeleteStatus("idle");
     setDeleteNotice("");
@@ -375,8 +463,27 @@ export function DuplicateManagerPage({ onNavigate }) {
     {deleteStatus === "cancelled" && <div className="dm-alert dm-warning"><AlertTriangle size={17} />The deletion job was cancelled. Completed deletions were kept.</div>}
     {deleteStatus === "auth_required" && <div className="dm-alert dm-error"><AlertTriangle size={17} />Authentication could not be refreshed. {deleteResult?.completedIds?.length || 0} deleted; {deleteResult?.failed?.length || 0} previously failed; {deleteResult?.interrupted ? 1 : 0} interrupted; {deleteResult?.notAttemptedIds?.length || 0} not attempted.</div>}
 
+    {clearNotice && !clearing && <div className="dm-alert" role="status">{clearNotice}</div>}
+    {rawGroups && coverMode && <section className="dm-regex">
+      {["path", "title"].map(field => <div key={field}>
+        <label>{field === "path" ? "Path" : "Title"}
+          <select disabled={deletionPending} value={filters[field + "Mode"]} onChange={event => changeFilter({ [field + "Mode"]: event.target.value })}>
+            <option value="match">Matches regex</option><option value="exclude">Doesn't match regex</option>
+          </select>
+        </label>
+        <input aria-label={field + " regex"} disabled={deletionPending} value={filters[field]} spellCheck={false}
+          placeholder={field === "path" ? "e.g. archive|imports" : "e.g. ^Scene [0-9]+"}
+          onChange={event => changeFilter({ [field]: event.target.value })} />
+      </div>)}
+      <div><button className="dm-secondary" disabled={deletionPending || !filtering} onClick={() => changeFilter(blankFilters)}>Reset regex</button>
+        <button className="dm-primary" disabled={deletionPending || !filtering || !matchingIds.size}
+          onClick={() => setSelectedIds(new Set(matchingIds))}>Select matches{filtering ? " (" + matchingIds.size + ")" : ""}</button></div>
+      <small>Case-insensitive. Both filters apply to the same video. Groups stay visible for comparison. Changing filters clears selection.</small>
+      {filtering && !currentRegex && <small>Filtering...</small>}
+      {filtering && currentRegex?.error && <small role="alert">{currentRegex.error}</small>}
+    </section>}
     {rawGroups && <div className="dm-result-toolbar">
-      <div className="dm-search"><Search size={16} /><input value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Filter title, path, performer, studio, tag, or codec" /></div>
+      <div className="dm-search"><Search size={16} /><input value={query} disabled={clearing} onChange={(event) => { if (coverMode) setSelectedIds(new Set()); setQuery(event.target.value); setPage(1); }} placeholder="Filter title, path, performer, studio, tag, or codec" /></div>
       <PageSizeControl value={settings.pageSize} onChange={(pageSize) => updateSettings({ pageSize })} />
       <button className="dm-secondary" disabled={deletionPending} onClick={() => selectRecommended(filteredGroups, true)}>Select safe recommendations</button>
       <button className="dm-secondary" disabled={deletionPending} onClick={() => clearSelected(filteredGroups)}>Clear selection</button>
@@ -387,7 +494,7 @@ export function DuplicateManagerPage({ onNavigate }) {
       <span className="dm-summary-selected"><strong>{summary.videos}</strong> selected, {formatBytes(summary.bytes)}</span>
     </div>}
 
-    {rawGroups && filteredGroups.length === 0 && <div className="dm-empty"><Check size={44} /><h2>No duplicate groups</h2><p>Change the filters or run a different match.</p></div>}
+    {rawGroups && (!filtering || (currentRegex && !currentRegex.error)) && filteredGroups.length === 0 && <div className="dm-empty"><Check size={44} /><h2>No duplicate groups</h2><p>Change the filters or run a different match.</p></div>}
 
     <div className="dm-groups">{visibleGroups.map((group, index) => <DuplicateGroup
       key={group.map((video) => video.id).join("-")}
@@ -395,6 +502,7 @@ export function DuplicateManagerPage({ onNavigate }) {
       number={(page - 1) * settings.pageSize + index + 1}
       settings={settings}
       matchSettings={appliedSettings || settings}
+      hits={hits}
       selectedIds={selectedIds}
       onToggle={toggleSelected}
       onSelectRecommended={() => selectRecommended([group], false)}
@@ -407,17 +515,20 @@ export function DuplicateManagerPage({ onNavigate }) {
 
     {summary.videos > 0 && <div className="dm-delete-bar">
       <div><strong>{summary.videos} videos selected</strong><span>{summary.files} files, {formatBytes(summary.bytes)}</span></div>
-      {unsafeGroups.length > 0 && <span className="dm-safety"><AlertTriangle size={15} />Keep at least one video in every affected group.</span>}
-      <button className="dm-danger" disabled={unsafeGroups.length > 0 || deleteStatus === "pending"} onClick={() => setConfirmOpen(true)}><Trash2 size={17} />Delete selected</button>
+      {unsafeGroups.length > 0 && <span className="dm-safety"><AlertTriangle size={15} />Keep one video per group to enable deletion.</span>}
+      {clearing && <span role="status">{clearNotice}</span>}
+      <button className="dm-secondary" disabled={deletionPending || loading} onClick={() => setClearIds([...new Set(groups.flat().map(video => video.id).filter(id => selectedIds.has(id)))])}>Clear metadata</button>
+      <button className="dm-danger" disabled={unsafeGroups.length > 0 || deletionPending || loading} onClick={() => setConfirmOpen(true)}><Trash2 size={17} />Delete selected</button>
     </div>}
 
     {compareGroup && <CompareDialog group={compareGroup} matchSettings={appliedSettings || settings} selectedIds={selectedIds} onToggle={toggleSelected} onClose={() => setCompareGroup(null)} />}
+    {clearIds && <MetadataDialog ids={clearIds} onCancel={() => setClearIds(null)} onConfirm={confirmClear} />}
     {confirmOpen && <DeleteDialog summary={summary} defaults={settings} onCancel={() => setConfirmOpen(false)} onConfirm={confirmDelete} />}
     {folderOpen && <FolderDialog mode={settings.folderMode} selected={settings.includedPaths} onCancel={() => setFolderOpen(false)} onApply={(paths) => { updateSettings({ includedPaths: paths }); setFolderOpen(false); }} />}
   </div>;
 }
 
-function DuplicateGroup({ group, number, settings, matchSettings, selectedIds, onToggle, onSelectRecommended, onDismiss, onCompare, onNavigate }) {
+function DuplicateGroup({ group, hits, number, settings, matchSettings, selectedIds, onToggle, onSelectRecommended, onDismiss, onCompare, onNavigate }) {
   const keeper = chooseKeeper(group, settings);
   const risk = groupRisk(group);
   const reason = keeperReason(group, settings);
@@ -427,22 +538,23 @@ function DuplicateGroup({ group, number, settings, matchSettings, selectedIds, o
       <button className="dm-secondary" onClick={onSelectRecommended}>Keep recommended</button>
       <button className="dm-icon-button" title="Remove this comparison" aria-label="Remove this comparison" onClick={onDismiss}><X size={16} /></button>
     </div></header>
-    <div className="dm-video-grid">{group.map((video) => <VideoCard key={video.id} video={video} reference={keeper} phashThreshold={matchSettings.matchType === "phash" ? matchSettings.phashDistance : null} selected={selectedIds.has(video.id)} recommended={keeper?.id === video.id} onToggle={() => onToggle(video.id)} onOpen={() => onNavigate({ page: "video", id: video.id })} />)}</div>
+    <div className="dm-video-grid">{group.map((video) => <VideoCard key={video.id} regexHit={hits?.has(video.id)} video={video} reference={keeper} phashThreshold={matchSettings.matchType === "phash" ? matchSettings.phashDistance : null} selected={selectedIds.has(video.id)} recommended={keeper?.id === video.id} onToggle={() => onToggle(video.id)} onOpen={() => onNavigate({ page: "video", id: video.id })} />)}</div>
   </section>;
 }
 
-function VideoCard({ video, reference, phashThreshold, selected, recommended, onToggle, onOpen }) {
+function VideoCard({ video, regexHit, reference, phashThreshold, selected, recommended, onToggle, onOpen }) {
   const file = primaryFile(video);
   const copyCount = recommended ? 0 : metadataCopyCount(reference, video);
   const [previewing, setPreviewing] = useState(false);
   return <article className={`dm-video-card ${selected ? "dm-selected" : ""}`}>
     <div className="dm-media" onMouseEnter={() => setPreviewing(true)} onMouseLeave={() => setPreviewing(false)}>
-      <button className={`dm-check ${selected ? "dm-check-on" : ""}`} aria-label={selected ? "Do not delete" : "Mark for deletion"} onClick={onToggle}>{selected && <Check size={14} />}</button>
+      <button className={`dm-check ${selected ? "dm-check-on" : ""}`} aria-label={selected ? "Deselect video" : "Select video"} onClick={onToggle}>{selected && <Check size={14} />}</button>
       {recommended && <span className="dm-keeper">Recommended keeper</span>}
       <img src={mediaUrls.screenshot(video.id, video.updatedAt)} alt="" loading="lazy" />
       {previewing && <video src={mediaUrls.preview(video.id)} autoPlay muted loop playsInline preload="none" />}
     </div>
     <div className="dm-video-info">
+      {regexHit && <strong className="dm-regex-hit">Regex match</strong>}
       <a className="dm-video-title" href={`/video/${video.id}`} onClick={(event) => {
         if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
           event.preventDefault();

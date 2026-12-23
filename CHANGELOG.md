@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.13 - 2026-12-23
+
+- Add independent title and file path regex filters with inclusive and exclusive modes for Same cover.
+- Select matching videos across pages while keeping their comparison groups visible.
+- Clear selected video metadata using Clear All Metadata settings and optionally queue Cove Identify after successful clearing.
+
 ## 2.1.12 - 2026-12-23
 
 - Match saved covers and fallback screenshots with exact and visual fingerprints.

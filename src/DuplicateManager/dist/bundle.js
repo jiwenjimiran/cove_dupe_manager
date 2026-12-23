@@ -1018,6 +1018,118 @@ var mediaUrls = {
   })
 };
 
+// src/review.js
+var blankFilters = { title: "", path: "", titleMode: "match", pathMode: "match" };
+function matchVideos(videos, filters) {
+  const rules = [];
+  for (const field of ["title", "path"]) {
+    if (!filters[field]) continue;
+    let re;
+    try {
+      re = new RegExp(filters[field], "i");
+    } catch (error) {
+      throw new Error(field + " regex: " + error.message);
+    }
+    const negative = filters[field + "Mode"] === "exclude";
+    rules.push((video) => {
+      const values = field === "title" ? [video.title ?? ""] : video.paths;
+      return values.length > 0 && values.some((value) => re.test(value)) !== negative;
+    });
+  }
+  return videos.filter((video) => rules.every((rule) => rule(video))).map((video) => video.id);
+}
+function runRegex(groups, filters, done) {
+  const videos = /* @__PURE__ */ new Map();
+  for (const group of groups) for (const video of group) {
+    videos.set(video.id, {
+      id: video.id,
+      title: video.title,
+      paths: (video.files || []).map((file) => file.path).filter(Boolean)
+    });
+  }
+  const code = "const match = " + matchVideos.toString() + "; onmessage = e => { try { postMessage({ ids: match(...e.data) }); } catch (err) { postMessage({ error: err.message }); } };";
+  const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+  let worker, timer;
+  function stop() {
+    clearTimeout(timer);
+    worker?.terminate();
+    URL.revokeObjectURL(url);
+  }
+  function finish(result) {
+    stop();
+    done(result);
+  }
+  try {
+    worker = new Worker(url);
+    worker.onmessage = (e) => finish(e.data);
+    worker.onerror = () => finish({ error: "Regex worker unavailable." });
+    timer = setTimeout(() => finish({ error: "Regex timed out. Simplify the expression." }), 5e3);
+    worker.postMessage([[...videos.values()], filters]);
+  } catch (error) {
+    finish({ error: error.message });
+  }
+  return stop;
+}
+var fields = {
+  title: "Title",
+  code: "Code",
+  details: "Details",
+  director: "Director",
+  date: "Date",
+  studio: "Studio",
+  performers: "Performers",
+  urls: "URLs",
+  remoteIds: "Remote IDs",
+  organized: "Organized status",
+  spriteSheets: "Sprite sheets",
+  phash: "Video pHash",
+  videoPreviews: "Previews",
+  md5: "MD5 checksums"
+};
+function describeClear(settings) {
+  const clear = [], keep = [];
+  for (const [key, label] of Object.entries(fields)) (settings[key] ? clear : keep).push(label);
+  if (settings.tags) {
+    clear.push(settings.alsoClearAiTags ? "All tags including AI" : "Non-AI tags");
+    if (!settings.alsoClearAiTags) keep.push("AI Tagging tags");
+  } else keep.push("All tags");
+  if (settings.cover) clear.push(settings.thumbnails ? "Saved cover" : "Saved cover (restore default frame)");
+  else keep.push("Saved cover");
+  if (settings.thumbnails) clear.push("All thumbnails including generated cover and VR cards");
+  else keep.push(settings.cover ? "Other thumbnails and VR cards" : "Generated cover and thumbnails");
+  return { clear, keep };
+}
+async function clearAndIdentify(ids, settings, identify, onStage, send = request, wait = () => new Promise((resolve) => setTimeout(resolve, 1500))) {
+  const videoIds = [...new Set(ids)];
+  if (!videoIds.length || videoIds.length > 1e4 || videoIds.some((id) => !Number.isSafeInteger(id) || id <= 0))
+    throw new Error("Select between 1 and 10,000 videos.");
+  if (!settings || !describeClear(settings).clear.length) throw new Error("No fields selected for clearing.");
+  const post = (body) => ({ method: "POST", body: JSON.stringify(body) });
+  const queued = await send("/api/ext/clear-all-metadata/clear", post({ entityIds: videoIds, settings }));
+  if (!queued?.jobId) throw new Error("Missing clear job ID. Check Cove Jobs before retrying.");
+  onStage(identify ? "Clearing metadata. Keep this tab open until Identify is queued." : "Clearing metadata in Cove Jobs.");
+  for (; ; ) {
+    await wait();
+    let job;
+    try {
+      job = await send("/api/jobs/" + encodeURIComponent(queued.jobId));
+    } catch (error) {
+      throw new Error("Lost contact with the clear job. Check Cove Jobs before retrying. " + error.message);
+    }
+    if (job.status === "completed" && !job.unitsFailed) break;
+    if (!["running", "pending"].includes(job.status))
+      throw new Error("Clearing did not fully complete. Some videos may have changed. Check Cove Jobs and rerun the search.");
+  }
+  if (identify) {
+    try {
+      const response = await send("/api/metadata/identify", post({ videoIds }));
+      if (!response?.jobId) throw new Error("Missing Identify job ID.");
+    } catch (error) {
+      return "Metadata cleared. Could not confirm Identify was queued. Check Cove Jobs. " + error.message;
+    }
+  }
+}
+
 // src/session.js
 var state = {
   rawGroups: null,
@@ -1137,6 +1249,27 @@ function delay(milliseconds) {
 
 // src/index.jsx
 var { useEffect, useMemo, useRef, useState } = React;
+function MetadataDialog({ ids, onCancel, onConfirm }) {
+  const [settings, setSettings] = useState(null);
+  const [identify, setIdentify] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    request("/api/ext/clear-all-metadata/settings").then((value) => {
+      if (typeof value?.tags !== "boolean" || typeof value?.cover !== "boolean") throw new Error("Missing clear settings.");
+      setSettings(value);
+    }).catch((reason) => setError("Check that Clear All Metadata is installed and enabled. " + reason.message));
+  }, []);
+  const fields2 = settings && describeClear(settings);
+  return /* @__PURE__ */ React.createElement(Modal, { title: "Clear metadata?", onClose: onCancel }, /* @__PURE__ */ React.createElement("p", null, "Clear metadata for ", /* @__PURE__ */ React.createElement("strong", null, ids.length.toLocaleString(), " selected videos"), " across all pages? Manual edits to these fields will also be lost."), error ? /* @__PURE__ */ React.createElement("p", { role: "alert" }, error) : !fields2 ? /* @__PURE__ */ React.createElement("p", null, "Loading Clear All Metadata settings...") : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", { className: "dm-dialog-message" }, /* @__PURE__ */ React.createElement("strong", null, "Clear"), " \xB7 ", fields2.clear.join(", ") || "Nothing selected"), /* @__PURE__ */ React.createElement("p", { className: "dm-dialog-message" }, /* @__PURE__ */ React.createElement("strong", null, "Keep"), " \xB7 ", ["Video records", "Media files", "Ratings", "Watch history", ...fields2.keep].join(", ")), /* @__PURE__ */ React.createElement("label", { className: "dm-checkbox-row" }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: identify, onChange: (event) => setIdentify(event.target.checked) }), /* @__PURE__ */ React.createElement("span", null, "Identify after clearing metadata", /* @__PURE__ */ React.createElement("small", null, "Use Cove Identify for these videos after clearing succeeds. Keep this tab open until Identify is queued.")))), ids.length > 1e4 && /* @__PURE__ */ React.createElement("p", null, "Clear All Metadata accepts up to 10,000 videos at once. Narrow the selection."), /* @__PURE__ */ React.createElement("div", { className: "dm-dialog-actions" }, /* @__PURE__ */ React.createElement("button", { className: "dm-secondary", onClick: onCancel }, "Cancel"), /* @__PURE__ */ React.createElement(
+    "button",
+    {
+      className: "dm-danger",
+      disabled: !fields2?.clear.length || ids.length > 1e4,
+      onClick: () => onConfirm(ids, settings, identify)
+    },
+    identify ? "Clear and identify" : "Clear metadata"
+  )));
+}
 function CoverIndexPanel() {
   const [coverage, setCoverage] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -1210,6 +1343,21 @@ function DuplicateManagerPage({ onNavigate }) {
   const [searchProgress, setSearchProgress] = useState(null);
   const [error, setError] = useState("");
   const [compareGroup, setCompareGroup] = useState(null);
+  const [clearIds, setClearIds] = useState(null);
+  const [clearNotice, setClearNotice] = useState("");
+  const [clearing, setClearing] = useState(!!session.metadataPending);
+  useEffect(() => {
+    if (!clearing) return;
+    const timer = setInterval(() => {
+      if (session.metadataPending) return;
+      setClearing(false);
+      setRawGroups(session.rawGroups);
+      setSelectedIds(new Set(session.selectedIds));
+    }, 500);
+    return () => clearInterval(timer);
+  }, [clearing]);
+  const [filters, setFilters] = useState(blankFilters);
+  const [regexResult, setRegexResult] = useState(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [deleteStatus, setDeleteStatus] = useState(session.deletion?.status || "idle");
   const [deleteNotice, setDeleteNotice] = useState(session.deletion?.notice || "");
@@ -1277,15 +1425,36 @@ function DuplicateManagerPage({ onNavigate }) {
   }, [query, page, selectedIds]);
   const preparedGroups = useMemo(() => rawGroups ? prepareGroups(rawGroups, appliedSettings || settings) : [], [rawGroups, appliedSettings]);
   const groups = useMemo(() => preparedGroups.filter((group) => !dismissedGroupKeys.has(groupKey(group))), [preparedGroups, dismissedGroupKeys]);
+  const coverMode = (appliedSettings || settings).matchType === "cover";
+  const filtering = coverMode && !!(filters.path || filters.title);
+  useEffect(() => {
+    if (!filtering) return;
+    let stop;
+    const timer = setTimeout(() => {
+      stop = runRegex(groups, filters, (result) => setRegexResult({ groups, filters, error: result.error, hits: new Set(result.ids) }));
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      stop?.();
+    };
+  }, [groups, filters, filtering]);
+  const currentRegex = regexResult?.groups === groups && regexResult.filters === filters ? regexResult : null;
+  const hits = filtering ? currentRegex?.hits : null;
   const filteredGroups = useMemo(
-    () => filterGroups(groups, query).sort((left, right) => groupRisk(right, appliedSettings || settings).score - groupRisk(left, appliedSettings || settings).score),
-    [groups, query, appliedSettings, settings]
+    () => filterGroups(groups, query).filter((group) => !filtering || group.some((video) => hits?.has(video.id))).sort((left, right) => groupRisk(right, appliedSettings || settings).score - groupRisk(left, appliedSettings || settings).score),
+    [groups, query, appliedSettings, settings, hits, filtering]
   );
+  const matchingIds = useMemo(() => new Set(filteredGroups.flat().map((v) => v.id).filter((id) => !filtering || hits?.has(id))), [filteredGroups, filtering, hits]);
+  function changeFilter(patch) {
+    setFilters((current) => ({ ...current, ...patch }));
+    setPage(1);
+    setSelectedIds(/* @__PURE__ */ new Set());
+  }
   const totalPages = Math.max(1, Math.ceil(filteredGroups.length / settings.pageSize));
   const visibleGroups = filteredGroups.slice((Math.min(page, totalPages) - 1) * settings.pageSize, Math.min(page, totalPages) * settings.pageSize);
   const summary = useMemo(() => selectedSummary(groups, selectedIds), [groups, selectedIds]);
   const unsafeGroups = useMemo(() => validateKeeperSafety(groups, selectedIds), [groups, selectedIds]);
-  const deletionPending = deleteStatus === "pending";
+  const deletionPending = deleteStatus === "pending" || clearing;
   useEffect(() => {
     if (page > totalPages) setPage(totalPages);
   }, [page, totalPages]);
@@ -1297,6 +1466,7 @@ function DuplicateManagerPage({ onNavigate }) {
       durationMatchConfirmed.current = true;
     }
     setLoading(true);
+    setClearNotice("");
     setSearchProgress(null);
     setError("");
     try {
@@ -1369,7 +1539,7 @@ function DuplicateManagerPage({ onNavigate }) {
       targetGroups = targetGroups.filter((group) => groupRisk(group).score < 10);
     const targetIds = new Set(targetGroups.flat().map((video) => video.id));
     const ranking = appliedSettings || settings;
-    const recommended = autoSelectForDeletion(targetGroups, ranking);
+    const recommended = [...autoSelectForDeletion(targetGroups, ranking)].filter((id) => !filtering || hits?.has(id));
     setSelectedIds((current) => ensureKeeperSafety(
       groups,
       new Set([...current].filter((id) => !targetIds.has(id)).concat([...recommended])),
@@ -1389,9 +1559,34 @@ function DuplicateManagerPage({ onNavigate }) {
     setSelectedIds((current) => new Set([...current].filter((id) => remainingIds.has(id))));
     session.dismissedGroupKeys = next;
   }
+  async function confirmClear(ids, snapshot, identify) {
+    setClearIds(null);
+    if (deletionPending || session.metadataPending) return;
+    session.metadataPending = true;
+    setClearing(true);
+    setError("");
+    setClearNotice("Queueing metadata cleanup...");
+    try {
+      const warning = await clearAndIdentify(ids, snapshot, identify, setClearNotice);
+      const remaining = removeVideoIdsFromGroups(rawGroups, ids);
+      session.rawGroups = remaining;
+      session.selectedIds = /* @__PURE__ */ new Set();
+      setRawGroups(remaining);
+      setSelectedIds(/* @__PURE__ */ new Set());
+      if (warning) setError(warning);
+      setClearNotice(warning ? "" : "Cleared metadata for " + ids.length + " videos. " + (identify ? "Identify queued in Cove Jobs. " : "") + "Rerun the search for updated matches.");
+    } catch (reason) {
+      setClearNotice("");
+      setSelectedIds(/* @__PURE__ */ new Set());
+      setError(reason.message);
+    } finally {
+      session.metadataPending = false;
+      setClearing(false);
+    }
+  }
   async function confirmDelete(options) {
     const ids = [...selectedIds];
-    if (ids.length === 0 || unsafeGroups.length > 0) return;
+    if (deletionPending || ids.length === 0 || unsafeGroups.length > 0) return;
     setConfirmOpen(false);
     setDeleteStatus("pending");
     setDeleteNotice("");
@@ -1451,6 +1646,8 @@ function DuplicateManagerPage({ onNavigate }) {
     setAppliedSettings(null);
     setSelectedIds(/* @__PURE__ */ new Set());
     setQuery("");
+    setFilters(blankFilters);
+    setClearNotice("");
     setPage(1);
     setDeleteStatus("idle");
     setDeleteNotice("");
@@ -1472,10 +1669,30 @@ function DuplicateManagerPage({ onNavigate }) {
         setPage
       }
     );
-  return /* @__PURE__ */ React.createElement("div", { className: "dm-page" }, /* @__PURE__ */ React.createElement("header", { className: "dm-header" }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { className: "dm-title" }, /* @__PURE__ */ React.createElement(Copy, { size: 23 }), /* @__PURE__ */ React.createElement("h1", null, "Duplicate Manager")), /* @__PURE__ */ React.createElement("p", null, "Compare, select, and remove duplicate videos in one operation.")), rawGroups && /* @__PURE__ */ React.createElement("button", { className: "dm-icon-button", disabled: deletionPending, title: "Clear cached results", onClick: resetSession }, /* @__PURE__ */ React.createElement(RotateCcw, { size: 18 }))), /* @__PURE__ */ React.createElement("section", { className: "dm-controls" }, /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Match type"), /* @__PURE__ */ React.createElement("select", { value: settings.matchType, onChange: (event) => updateSettings({ matchType: event.target.value }) }, /* @__PURE__ */ React.createElement("option", { value: "fingerprint" }, "Exact fingerprint"), /* @__PURE__ */ React.createElement("option", { value: "phash" }, "Visual pHash"), /* @__PURE__ */ React.createElement("option", { value: "duration" }, "Exact duration"), /* @__PURE__ */ React.createElement("option", { value: "title" }, "Same title"), /* @__PURE__ */ React.createElement("option", { value: "cover" }, "Same cover"), /* @__PURE__ */ React.createElement("option", { value: "remoteid" }, "Same remote ID"))), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Find duplicates in"), /* @__PURE__ */ React.createElement("select", { value: settings.mediaType, onChange: (event) => updateSettings({ mediaType: event.target.value }) }, /* @__PURE__ */ React.createElement("option", { value: "videos" }, "Videos"), /* @__PURE__ */ React.createElement("option", { value: "photos" }, "Photos"))), settings.matchType === "fingerprint" && /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Algorithm"), /* @__PURE__ */ React.createElement("select", { value: settings.fingerprintAlgorithm, onChange: (event) => updateSettings({ fingerprintAlgorithm: event.target.value }) }, /* @__PURE__ */ React.createElement("option", { value: "any" }, "MD5 or OSHash"), /* @__PURE__ */ React.createElement("option", { value: "md5" }, "MD5 only"), /* @__PURE__ */ React.createElement("option", { value: "oshash" }, "OSHash only"))), settings.matchType === "phash" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Maximum pHash distance"), /* @__PURE__ */ React.createElement("input", { type: "number", min: "0", max: "64", value: settings.phashDistance, onChange: (event) => updateSettings({ phashDistance: Number(event.target.value) }) })), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Duration delta (sec)"), /* @__PURE__ */ React.createElement("input", { type: "number", min: "0", value: settings.maxDurationDelta, onChange: (event) => updateSettings({ maxDurationDelta: Number(event.target.value) }) }))), settings.matchType === "duration" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Duration delta (sec)"), /* @__PURE__ */ React.createElement("input", { type: "number", min: "0", step: "any", value: settings.exactDurationDelta, onChange: (event) => updateSettings({ exactDurationDelta: Number(event.target.value) }) })), /* @__PURE__ */ React.createElement("label", { className: "dm-checkbox-row dm-folder-match" }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: settings.compareSameFolder, onChange: (event) => updateSettings({ compareSameFolder: event.target.checked }) }), /* @__PURE__ */ React.createElement("span", null, "Compare files only at same level", /* @__PURE__ */ React.createElement("small", null, "Match files in the same immediate parent folder.")))), settings.matchType === "cover" && /* @__PURE__ */ React.createElement(CoverControls, { settings, update: updateSettings }), settings.mediaType === "videos" && settings.matchType === "title" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Minimum title length"), /* @__PURE__ */ React.createElement("input", { type: "number", min: "0", max: "4096", step: "1", value: settings.minimumTitleLength, onChange: (event) => updateSettings({ minimumTitleLength: Number(event.target.value) }) })), /* @__PURE__ */ React.createElement("label", { className: "dm-checkbox-row" }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: settings.hideDifferentCovers, onChange: (event) => updateSettings({ hideDifferentCovers: event.target.checked }) }), /* @__PURE__ */ React.createElement("span", null, "Hide results with different covers", /* @__PURE__ */ React.createElement("small", null, "Require identical saved cover contents. Missing covers are excluded."))), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Maximum duration delta (sec)"), /* @__PURE__ */ React.createElement("input", { type: "number", min: "0", max: "86400", step: "any", value: settings.titleDurationDelta, onChange: (event) => updateSettings({ titleDurationDelta: Number(event.target.value) }) }))), /* @__PURE__ */ React.createElement(DurationInput, { label: "Minimum length", value: settings.minimumDuration, onChange: (minimumDuration) => updateSettings({ minimumDuration }) }), /* @__PURE__ */ React.createElement(FolderScopeControl, { settings, onChange: updateSettings, onPick: () => setFolderOpen(true) }), /* @__PURE__ */ React.createElement("button", { className: "dm-primary", disabled: loading || deletionPending, onClick: () => runSearch() }, loading ? /* @__PURE__ */ React.createElement(Loader2, { className: "dm-spin", size: 17 }) : /* @__PURE__ */ React.createElement(Search, { size: 17 }), loading ? "Searching" : "Find duplicates")), settings.matchType === "cover" && /* @__PURE__ */ React.createElement(CoverIndexPanel, null), loading && /* @__PURE__ */ React.createElement("div", { className: "dm-alert" }, /* @__PURE__ */ React.createElement(Loader2, { className: "dm-spin", size: 17 }), /* @__PURE__ */ React.createElement("span", null, searchProgress?.status === "loading" ? `Loading duplicate groups: ${searchProgress.loadedGroups} of ${searchProgress.totalGroups}` : `Background search ${searchProgress?.status || "starting"}. This may take a while.`), searchProgress?.jobId && searchProgress.status !== "loading" && /* @__PURE__ */ React.createElement("button", { onClick: () => cancelDuplicateSearch(searchProgress.jobId).catch((reason) => setError(reason.message)) }, "Cancel search")), error && /* @__PURE__ */ React.createElement("div", { className: "dm-alert dm-error" }, /* @__PURE__ */ React.createElement(AlertTriangle, { size: 17 }), /* @__PURE__ */ React.createElement("span", null, error), /* @__PURE__ */ React.createElement("button", { onClick: () => setError("") }, /* @__PURE__ */ React.createElement(X, { size: 15 }))), deleteNotice && /* @__PURE__ */ React.createElement("div", { className: "dm-alert dm-warning" }, /* @__PURE__ */ React.createElement(AlertTriangle, { size: 17 }), /* @__PURE__ */ React.createElement("span", null, deleteNotice), /* @__PURE__ */ React.createElement("button", { onClick: () => setDeleteNotice("") }, /* @__PURE__ */ React.createElement(X, { size: 15 }))), deleteStatus === "pending" && /* @__PURE__ */ React.createElement("div", { className: "dm-alert" }, /* @__PURE__ */ React.createElement(Loader2, { className: "dm-spin", size: 17 }), /* @__PURE__ */ React.createElement(DeletionProgress, { progress: deleteProgress })), deleteStatus === "complete" && /* @__PURE__ */ React.createElement("div", { className: "dm-alert dm-success" }, /* @__PURE__ */ React.createElement(Check, { size: 17 }), "Deletion finished. ", deleteResult?.completedIds?.length || 0, " videos deleted."), deleteStatus === "partial" && /* @__PURE__ */ React.createElement("div", { className: "dm-alert dm-warning" }, /* @__PURE__ */ React.createElement(AlertTriangle, { size: 17 }), "Deletion finished with errors. ", deleteResult?.completedIds?.length || 0, " deleted; ", deleteResult?.failed?.length || 0, " kept."), deleteStatus === "failed" && /* @__PURE__ */ React.createElement("div", { className: "dm-alert dm-error" }, /* @__PURE__ */ React.createElement(AlertTriangle, { size: 17 }), "The deletion job failed. ", deleteResult?.error || "Review Cove's Jobs panel for details."), deleteStatus === "cancelled" && /* @__PURE__ */ React.createElement("div", { className: "dm-alert dm-warning" }, /* @__PURE__ */ React.createElement(AlertTriangle, { size: 17 }), "The deletion job was cancelled. Completed deletions were kept."), deleteStatus === "auth_required" && /* @__PURE__ */ React.createElement("div", { className: "dm-alert dm-error" }, /* @__PURE__ */ React.createElement(AlertTriangle, { size: 17 }), "Authentication could not be refreshed. ", deleteResult?.completedIds?.length || 0, " deleted; ", deleteResult?.failed?.length || 0, " previously failed; ", deleteResult?.interrupted ? 1 : 0, " interrupted; ", deleteResult?.notAttemptedIds?.length || 0, " not attempted."), rawGroups && /* @__PURE__ */ React.createElement("div", { className: "dm-result-toolbar" }, /* @__PURE__ */ React.createElement("div", { className: "dm-search" }, /* @__PURE__ */ React.createElement(Search, { size: 16 }), /* @__PURE__ */ React.createElement("input", { value: query, onChange: (event) => {
+  return /* @__PURE__ */ React.createElement("div", { className: "dm-page" }, /* @__PURE__ */ React.createElement("header", { className: "dm-header" }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { className: "dm-title" }, /* @__PURE__ */ React.createElement(Copy, { size: 23 }), /* @__PURE__ */ React.createElement("h1", null, "Duplicate Manager")), /* @__PURE__ */ React.createElement("p", null, "Compare, select, and remove duplicate videos in one operation.")), rawGroups && /* @__PURE__ */ React.createElement("button", { className: "dm-icon-button", disabled: deletionPending, title: "Clear cached results", onClick: resetSession }, /* @__PURE__ */ React.createElement(RotateCcw, { size: 18 }))), /* @__PURE__ */ React.createElement("section", { className: "dm-controls" }, /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Match type"), /* @__PURE__ */ React.createElement("select", { value: settings.matchType, onChange: (event) => updateSettings({ matchType: event.target.value }) }, /* @__PURE__ */ React.createElement("option", { value: "fingerprint" }, "Exact fingerprint"), /* @__PURE__ */ React.createElement("option", { value: "phash" }, "Visual pHash"), /* @__PURE__ */ React.createElement("option", { value: "duration" }, "Exact duration"), /* @__PURE__ */ React.createElement("option", { value: "title" }, "Same title"), /* @__PURE__ */ React.createElement("option", { value: "cover" }, "Same cover"), /* @__PURE__ */ React.createElement("option", { value: "remoteid" }, "Same remote ID"))), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Find duplicates in"), /* @__PURE__ */ React.createElement("select", { value: settings.mediaType, onChange: (event) => updateSettings({ mediaType: event.target.value }) }, /* @__PURE__ */ React.createElement("option", { value: "videos" }, "Videos"), /* @__PURE__ */ React.createElement("option", { value: "photos" }, "Photos"))), settings.matchType === "fingerprint" && /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Algorithm"), /* @__PURE__ */ React.createElement("select", { value: settings.fingerprintAlgorithm, onChange: (event) => updateSettings({ fingerprintAlgorithm: event.target.value }) }, /* @__PURE__ */ React.createElement("option", { value: "any" }, "MD5 or OSHash"), /* @__PURE__ */ React.createElement("option", { value: "md5" }, "MD5 only"), /* @__PURE__ */ React.createElement("option", { value: "oshash" }, "OSHash only"))), settings.matchType === "phash" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Maximum pHash distance"), /* @__PURE__ */ React.createElement("input", { type: "number", min: "0", max: "64", value: settings.phashDistance, onChange: (event) => updateSettings({ phashDistance: Number(event.target.value) }) })), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Duration delta (sec)"), /* @__PURE__ */ React.createElement("input", { type: "number", min: "0", value: settings.maxDurationDelta, onChange: (event) => updateSettings({ maxDurationDelta: Number(event.target.value) }) }))), settings.matchType === "duration" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Duration delta (sec)"), /* @__PURE__ */ React.createElement("input", { type: "number", min: "0", step: "any", value: settings.exactDurationDelta, onChange: (event) => updateSettings({ exactDurationDelta: Number(event.target.value) }) })), /* @__PURE__ */ React.createElement("label", { className: "dm-checkbox-row dm-folder-match" }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: settings.compareSameFolder, onChange: (event) => updateSettings({ compareSameFolder: event.target.checked }) }), /* @__PURE__ */ React.createElement("span", null, "Compare files only at same level", /* @__PURE__ */ React.createElement("small", null, "Match files in the same immediate parent folder.")))), settings.matchType === "cover" && /* @__PURE__ */ React.createElement(CoverControls, { settings, update: updateSettings }), settings.mediaType === "videos" && settings.matchType === "title" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Minimum title length"), /* @__PURE__ */ React.createElement("input", { type: "number", min: "0", max: "4096", step: "1", value: settings.minimumTitleLength, onChange: (event) => updateSettings({ minimumTitleLength: Number(event.target.value) }) })), /* @__PURE__ */ React.createElement("label", { className: "dm-checkbox-row" }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: settings.hideDifferentCovers, onChange: (event) => updateSettings({ hideDifferentCovers: event.target.checked }) }), /* @__PURE__ */ React.createElement("span", null, "Hide results with different covers", /* @__PURE__ */ React.createElement("small", null, "Require identical saved cover contents. Missing covers are excluded."))), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("span", null, "Maximum duration delta (sec)"), /* @__PURE__ */ React.createElement("input", { type: "number", min: "0", max: "86400", step: "any", value: settings.titleDurationDelta, onChange: (event) => updateSettings({ titleDurationDelta: Number(event.target.value) }) }))), /* @__PURE__ */ React.createElement(DurationInput, { label: "Minimum length", value: settings.minimumDuration, onChange: (minimumDuration) => updateSettings({ minimumDuration }) }), /* @__PURE__ */ React.createElement(FolderScopeControl, { settings, onChange: updateSettings, onPick: () => setFolderOpen(true) }), /* @__PURE__ */ React.createElement("button", { className: "dm-primary", disabled: loading || deletionPending, onClick: () => runSearch() }, loading ? /* @__PURE__ */ React.createElement(Loader2, { className: "dm-spin", size: 17 }) : /* @__PURE__ */ React.createElement(Search, { size: 17 }), loading ? "Searching" : "Find duplicates")), settings.matchType === "cover" && /* @__PURE__ */ React.createElement(CoverIndexPanel, null), loading && /* @__PURE__ */ React.createElement("div", { className: "dm-alert" }, /* @__PURE__ */ React.createElement(Loader2, { className: "dm-spin", size: 17 }), /* @__PURE__ */ React.createElement("span", null, searchProgress?.status === "loading" ? `Loading duplicate groups: ${searchProgress.loadedGroups} of ${searchProgress.totalGroups}` : `Background search ${searchProgress?.status || "starting"}. This may take a while.`), searchProgress?.jobId && searchProgress.status !== "loading" && /* @__PURE__ */ React.createElement("button", { onClick: () => cancelDuplicateSearch(searchProgress.jobId).catch((reason) => setError(reason.message)) }, "Cancel search")), error && /* @__PURE__ */ React.createElement("div", { className: "dm-alert dm-error" }, /* @__PURE__ */ React.createElement(AlertTriangle, { size: 17 }), /* @__PURE__ */ React.createElement("span", null, error), /* @__PURE__ */ React.createElement("button", { onClick: () => setError("") }, /* @__PURE__ */ React.createElement(X, { size: 15 }))), deleteNotice && /* @__PURE__ */ React.createElement("div", { className: "dm-alert dm-warning" }, /* @__PURE__ */ React.createElement(AlertTriangle, { size: 17 }), /* @__PURE__ */ React.createElement("span", null, deleteNotice), /* @__PURE__ */ React.createElement("button", { onClick: () => setDeleteNotice("") }, /* @__PURE__ */ React.createElement(X, { size: 15 }))), deleteStatus === "pending" && /* @__PURE__ */ React.createElement("div", { className: "dm-alert" }, /* @__PURE__ */ React.createElement(Loader2, { className: "dm-spin", size: 17 }), /* @__PURE__ */ React.createElement(DeletionProgress, { progress: deleteProgress })), deleteStatus === "complete" && /* @__PURE__ */ React.createElement("div", { className: "dm-alert dm-success" }, /* @__PURE__ */ React.createElement(Check, { size: 17 }), "Deletion finished. ", deleteResult?.completedIds?.length || 0, " videos deleted."), deleteStatus === "partial" && /* @__PURE__ */ React.createElement("div", { className: "dm-alert dm-warning" }, /* @__PURE__ */ React.createElement(AlertTriangle, { size: 17 }), "Deletion finished with errors. ", deleteResult?.completedIds?.length || 0, " deleted; ", deleteResult?.failed?.length || 0, " kept."), deleteStatus === "failed" && /* @__PURE__ */ React.createElement("div", { className: "dm-alert dm-error" }, /* @__PURE__ */ React.createElement(AlertTriangle, { size: 17 }), "The deletion job failed. ", deleteResult?.error || "Review Cove's Jobs panel for details."), deleteStatus === "cancelled" && /* @__PURE__ */ React.createElement("div", { className: "dm-alert dm-warning" }, /* @__PURE__ */ React.createElement(AlertTriangle, { size: 17 }), "The deletion job was cancelled. Completed deletions were kept."), deleteStatus === "auth_required" && /* @__PURE__ */ React.createElement("div", { className: "dm-alert dm-error" }, /* @__PURE__ */ React.createElement(AlertTriangle, { size: 17 }), "Authentication could not be refreshed. ", deleteResult?.completedIds?.length || 0, " deleted; ", deleteResult?.failed?.length || 0, " previously failed; ", deleteResult?.interrupted ? 1 : 0, " interrupted; ", deleteResult?.notAttemptedIds?.length || 0, " not attempted."), clearNotice && !clearing && /* @__PURE__ */ React.createElement("div", { className: "dm-alert", role: "status" }, clearNotice), rawGroups && coverMode && /* @__PURE__ */ React.createElement("section", { className: "dm-regex" }, ["path", "title"].map((field) => /* @__PURE__ */ React.createElement("div", { key: field }, /* @__PURE__ */ React.createElement("label", null, field === "path" ? "Path" : "Title", /* @__PURE__ */ React.createElement("select", { disabled: deletionPending, value: filters[field + "Mode"], onChange: (event) => changeFilter({ [field + "Mode"]: event.target.value }) }, /* @__PURE__ */ React.createElement("option", { value: "match" }, "Matches regex"), /* @__PURE__ */ React.createElement("option", { value: "exclude" }, "Doesn't match regex"))), /* @__PURE__ */ React.createElement(
+    "input",
+    {
+      "aria-label": field + " regex",
+      disabled: deletionPending,
+      value: filters[field],
+      spellCheck: false,
+      placeholder: field === "path" ? "e.g. archive|imports" : "e.g. ^Scene [0-9]+",
+      onChange: (event) => changeFilter({ [field]: event.target.value })
+    }
+  ))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("button", { className: "dm-secondary", disabled: deletionPending || !filtering, onClick: () => changeFilter(blankFilters) }, "Reset regex"), /* @__PURE__ */ React.createElement(
+    "button",
+    {
+      className: "dm-primary",
+      disabled: deletionPending || !filtering || !matchingIds.size,
+      onClick: () => setSelectedIds(new Set(matchingIds))
+    },
+    "Select matches",
+    filtering ? " (" + matchingIds.size + ")" : ""
+  )), /* @__PURE__ */ React.createElement("small", null, "Case-insensitive. Both filters apply to the same video. Groups stay visible for comparison. Changing filters clears selection."), filtering && !currentRegex && /* @__PURE__ */ React.createElement("small", null, "Filtering..."), filtering && currentRegex?.error && /* @__PURE__ */ React.createElement("small", { role: "alert" }, currentRegex.error)), rawGroups && /* @__PURE__ */ React.createElement("div", { className: "dm-result-toolbar" }, /* @__PURE__ */ React.createElement("div", { className: "dm-search" }, /* @__PURE__ */ React.createElement(Search, { size: 16 }), /* @__PURE__ */ React.createElement("input", { value: query, disabled: clearing, onChange: (event) => {
+    if (coverMode) setSelectedIds(/* @__PURE__ */ new Set());
     setQuery(event.target.value);
     setPage(1);
-  }, placeholder: "Filter title, path, performer, studio, tag, or codec" })), /* @__PURE__ */ React.createElement(PageSizeControl, { value: settings.pageSize, onChange: (pageSize) => updateSettings({ pageSize }) }), /* @__PURE__ */ React.createElement("button", { className: "dm-secondary", disabled: deletionPending, onClick: () => selectRecommended(filteredGroups, true) }, "Select safe recommendations"), /* @__PURE__ */ React.createElement("button", { className: "dm-secondary", disabled: deletionPending, onClick: () => clearSelected(filteredGroups) }, "Clear selection")), rawGroups && /* @__PURE__ */ React.createElement("div", { className: "dm-summary" }, /* @__PURE__ */ React.createElement("span", null, /* @__PURE__ */ React.createElement("strong", null, filteredGroups.length), " groups"), /* @__PURE__ */ React.createElement("span", null, /* @__PURE__ */ React.createElement("strong", null, filteredGroups.reduce((sum, group) => sum + group.length, 0)), " videos"), /* @__PURE__ */ React.createElement("span", { className: "dm-summary-selected" }, /* @__PURE__ */ React.createElement("strong", null, summary.videos), " selected, ", formatBytes(summary.bytes))), rawGroups && filteredGroups.length === 0 && /* @__PURE__ */ React.createElement("div", { className: "dm-empty" }, /* @__PURE__ */ React.createElement(Check, { size: 44 }), /* @__PURE__ */ React.createElement("h2", null, "No duplicate groups"), /* @__PURE__ */ React.createElement("p", null, "Change the filters or run a different match.")), /* @__PURE__ */ React.createElement("div", { className: "dm-groups" }, visibleGroups.map((group, index) => /* @__PURE__ */ React.createElement(
+  }, placeholder: "Filter title, path, performer, studio, tag, or codec" })), /* @__PURE__ */ React.createElement(PageSizeControl, { value: settings.pageSize, onChange: (pageSize) => updateSettings({ pageSize }) }), /* @__PURE__ */ React.createElement("button", { className: "dm-secondary", disabled: deletionPending, onClick: () => selectRecommended(filteredGroups, true) }, "Select safe recommendations"), /* @__PURE__ */ React.createElement("button", { className: "dm-secondary", disabled: deletionPending, onClick: () => clearSelected(filteredGroups) }, "Clear selection")), rawGroups && /* @__PURE__ */ React.createElement("div", { className: "dm-summary" }, /* @__PURE__ */ React.createElement("span", null, /* @__PURE__ */ React.createElement("strong", null, filteredGroups.length), " groups"), /* @__PURE__ */ React.createElement("span", null, /* @__PURE__ */ React.createElement("strong", null, filteredGroups.reduce((sum, group) => sum + group.length, 0)), " videos"), /* @__PURE__ */ React.createElement("span", { className: "dm-summary-selected" }, /* @__PURE__ */ React.createElement("strong", null, summary.videos), " selected, ", formatBytes(summary.bytes))), rawGroups && (!filtering || currentRegex && !currentRegex.error) && filteredGroups.length === 0 && /* @__PURE__ */ React.createElement("div", { className: "dm-empty" }, /* @__PURE__ */ React.createElement(Check, { size: 44 }), /* @__PURE__ */ React.createElement("h2", null, "No duplicate groups"), /* @__PURE__ */ React.createElement("p", null, "Change the filters or run a different match.")), /* @__PURE__ */ React.createElement("div", { className: "dm-groups" }, visibleGroups.map((group, index) => /* @__PURE__ */ React.createElement(
     DuplicateGroup,
     {
       key: group.map((video) => video.id).join("-"),
@@ -1483,6 +1700,7 @@ function DuplicateManagerPage({ onNavigate }) {
       number: (page - 1) * settings.pageSize + index + 1,
       settings,
       matchSettings: appliedSettings || settings,
+      hits,
       selectedIds,
       onToggle: toggleSelected,
       onSelectRecommended: () => selectRecommended([group], false),
@@ -1490,22 +1708,22 @@ function DuplicateManagerPage({ onNavigate }) {
       onCompare: () => setCompareGroup(group),
       onNavigate
     }
-  ))), rawGroups && filteredGroups.length > 0 && /* @__PURE__ */ React.createElement(Pagination, { page, totalPages, onChange: setPage }), summary.videos > 0 && /* @__PURE__ */ React.createElement("div", { className: "dm-delete-bar" }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("strong", null, summary.videos, " videos selected"), /* @__PURE__ */ React.createElement("span", null, summary.files, " files, ", formatBytes(summary.bytes))), unsafeGroups.length > 0 && /* @__PURE__ */ React.createElement("span", { className: "dm-safety" }, /* @__PURE__ */ React.createElement(AlertTriangle, { size: 15 }), "Keep at least one video in every affected group."), /* @__PURE__ */ React.createElement("button", { className: "dm-danger", disabled: unsafeGroups.length > 0 || deleteStatus === "pending", onClick: () => setConfirmOpen(true) }, /* @__PURE__ */ React.createElement(Trash2, { size: 17 }), "Delete selected")), compareGroup && /* @__PURE__ */ React.createElement(CompareDialog, { group: compareGroup, matchSettings: appliedSettings || settings, selectedIds, onToggle: toggleSelected, onClose: () => setCompareGroup(null) }), confirmOpen && /* @__PURE__ */ React.createElement(DeleteDialog, { summary, defaults: settings, onCancel: () => setConfirmOpen(false), onConfirm: confirmDelete }), folderOpen && /* @__PURE__ */ React.createElement(FolderDialog, { mode: settings.folderMode, selected: settings.includedPaths, onCancel: () => setFolderOpen(false), onApply: (paths) => {
+  ))), rawGroups && filteredGroups.length > 0 && /* @__PURE__ */ React.createElement(Pagination, { page, totalPages, onChange: setPage }), summary.videos > 0 && /* @__PURE__ */ React.createElement("div", { className: "dm-delete-bar" }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("strong", null, summary.videos, " videos selected"), /* @__PURE__ */ React.createElement("span", null, summary.files, " files, ", formatBytes(summary.bytes))), unsafeGroups.length > 0 && /* @__PURE__ */ React.createElement("span", { className: "dm-safety" }, /* @__PURE__ */ React.createElement(AlertTriangle, { size: 15 }), "Keep one video per group to enable deletion."), clearing && /* @__PURE__ */ React.createElement("span", { role: "status" }, clearNotice), /* @__PURE__ */ React.createElement("button", { className: "dm-secondary", disabled: deletionPending || loading, onClick: () => setClearIds([...new Set(groups.flat().map((video) => video.id).filter((id) => selectedIds.has(id)))]) }, "Clear metadata"), /* @__PURE__ */ React.createElement("button", { className: "dm-danger", disabled: unsafeGroups.length > 0 || deletionPending || loading, onClick: () => setConfirmOpen(true) }, /* @__PURE__ */ React.createElement(Trash2, { size: 17 }), "Delete selected")), compareGroup && /* @__PURE__ */ React.createElement(CompareDialog, { group: compareGroup, matchSettings: appliedSettings || settings, selectedIds, onToggle: toggleSelected, onClose: () => setCompareGroup(null) }), clearIds && /* @__PURE__ */ React.createElement(MetadataDialog, { ids: clearIds, onCancel: () => setClearIds(null), onConfirm: confirmClear }), confirmOpen && /* @__PURE__ */ React.createElement(DeleteDialog, { summary, defaults: settings, onCancel: () => setConfirmOpen(false), onConfirm: confirmDelete }), folderOpen && /* @__PURE__ */ React.createElement(FolderDialog, { mode: settings.folderMode, selected: settings.includedPaths, onCancel: () => setFolderOpen(false), onApply: (paths) => {
     updateSettings({ includedPaths: paths });
     setFolderOpen(false);
   } }));
 }
-function DuplicateGroup({ group, number, settings, matchSettings, selectedIds, onToggle, onSelectRecommended, onDismiss, onCompare, onNavigate }) {
+function DuplicateGroup({ group, hits, number, settings, matchSettings, selectedIds, onToggle, onSelectRecommended, onDismiss, onCompare, onNavigate }) {
   const keeper = chooseKeeper(group, settings);
   const risk = groupRisk(group);
   const reason = keeperReason(group, settings);
-  return /* @__PURE__ */ React.createElement("section", { className: "dm-group" }, /* @__PURE__ */ React.createElement("header", null, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("strong", null, "Group ", number), /* @__PURE__ */ React.createElement("span", null, group.length, " videos"), matchSettings.matchType === "duration" && /* @__PURE__ */ React.createElement("span", null, "Duration delta: ", matchSettings.exactDurationDelta, " s", matchSettings.compareSameFolder ? " \xB7 same folder" : ""), risk.score > 0 && /* @__PURE__ */ React.createElement("span", { title: risk.notes.join("; ") }, "risk ", risk.score), /* @__PURE__ */ React.createElement("span", { title: reason.text }, reason.step)), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("button", { className: "dm-secondary", onClick: onCompare }, /* @__PURE__ */ React.createElement(Columns2, { size: 15 }), "Compare"), /* @__PURE__ */ React.createElement("button", { className: "dm-secondary", onClick: onSelectRecommended }, "Keep recommended"), /* @__PURE__ */ React.createElement("button", { className: "dm-icon-button", title: "Remove this comparison", "aria-label": "Remove this comparison", onClick: onDismiss }, /* @__PURE__ */ React.createElement(X, { size: 16 })))), /* @__PURE__ */ React.createElement("div", { className: "dm-video-grid" }, group.map((video) => /* @__PURE__ */ React.createElement(VideoCard, { key: video.id, video, reference: keeper, phashThreshold: matchSettings.matchType === "phash" ? matchSettings.phashDistance : null, selected: selectedIds.has(video.id), recommended: keeper?.id === video.id, onToggle: () => onToggle(video.id), onOpen: () => onNavigate({ page: "video", id: video.id }) }))));
+  return /* @__PURE__ */ React.createElement("section", { className: "dm-group" }, /* @__PURE__ */ React.createElement("header", null, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("strong", null, "Group ", number), /* @__PURE__ */ React.createElement("span", null, group.length, " videos"), matchSettings.matchType === "duration" && /* @__PURE__ */ React.createElement("span", null, "Duration delta: ", matchSettings.exactDurationDelta, " s", matchSettings.compareSameFolder ? " \xB7 same folder" : ""), risk.score > 0 && /* @__PURE__ */ React.createElement("span", { title: risk.notes.join("; ") }, "risk ", risk.score), /* @__PURE__ */ React.createElement("span", { title: reason.text }, reason.step)), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("button", { className: "dm-secondary", onClick: onCompare }, /* @__PURE__ */ React.createElement(Columns2, { size: 15 }), "Compare"), /* @__PURE__ */ React.createElement("button", { className: "dm-secondary", onClick: onSelectRecommended }, "Keep recommended"), /* @__PURE__ */ React.createElement("button", { className: "dm-icon-button", title: "Remove this comparison", "aria-label": "Remove this comparison", onClick: onDismiss }, /* @__PURE__ */ React.createElement(X, { size: 16 })))), /* @__PURE__ */ React.createElement("div", { className: "dm-video-grid" }, group.map((video) => /* @__PURE__ */ React.createElement(VideoCard, { key: video.id, regexHit: hits?.has(video.id), video, reference: keeper, phashThreshold: matchSettings.matchType === "phash" ? matchSettings.phashDistance : null, selected: selectedIds.has(video.id), recommended: keeper?.id === video.id, onToggle: () => onToggle(video.id), onOpen: () => onNavigate({ page: "video", id: video.id }) }))));
 }
-function VideoCard({ video, reference, phashThreshold, selected, recommended, onToggle, onOpen }) {
+function VideoCard({ video, regexHit, reference, phashThreshold, selected, recommended, onToggle, onOpen }) {
   const file = primaryFile(video);
   const copyCount = recommended ? 0 : metadataCopyCount(reference, video);
   const [previewing, setPreviewing] = useState(false);
-  return /* @__PURE__ */ React.createElement("article", { className: `dm-video-card ${selected ? "dm-selected" : ""}` }, /* @__PURE__ */ React.createElement("div", { className: "dm-media", onMouseEnter: () => setPreviewing(true), onMouseLeave: () => setPreviewing(false) }, /* @__PURE__ */ React.createElement("button", { className: `dm-check ${selected ? "dm-check-on" : ""}`, "aria-label": selected ? "Do not delete" : "Mark for deletion", onClick: onToggle }, selected && /* @__PURE__ */ React.createElement(Check, { size: 14 })), recommended && /* @__PURE__ */ React.createElement("span", { className: "dm-keeper" }, "Recommended keeper"), /* @__PURE__ */ React.createElement("img", { src: mediaUrls.screenshot(video.id, video.updatedAt), alt: "", loading: "lazy" }), previewing && /* @__PURE__ */ React.createElement("video", { src: mediaUrls.preview(video.id), autoPlay: true, muted: true, loop: true, playsInline: true, preload: "none" })), /* @__PURE__ */ React.createElement("div", { className: "dm-video-info" }, /* @__PURE__ */ React.createElement("a", { className: "dm-video-title", href: `/video/${video.id}`, onClick: (event) => {
+  return /* @__PURE__ */ React.createElement("article", { className: `dm-video-card ${selected ? "dm-selected" : ""}` }, /* @__PURE__ */ React.createElement("div", { className: "dm-media", onMouseEnter: () => setPreviewing(true), onMouseLeave: () => setPreviewing(false) }, /* @__PURE__ */ React.createElement("button", { className: `dm-check ${selected ? "dm-check-on" : ""}`, "aria-label": selected ? "Deselect video" : "Select video", onClick: onToggle }, selected && /* @__PURE__ */ React.createElement(Check, { size: 14 })), recommended && /* @__PURE__ */ React.createElement("span", { className: "dm-keeper" }, "Recommended keeper"), /* @__PURE__ */ React.createElement("img", { src: mediaUrls.screenshot(video.id, video.updatedAt), alt: "", loading: "lazy" }), previewing && /* @__PURE__ */ React.createElement("video", { src: mediaUrls.preview(video.id), autoPlay: true, muted: true, loop: true, playsInline: true, preload: "none" })), /* @__PURE__ */ React.createElement("div", { className: "dm-video-info" }, regexHit && /* @__PURE__ */ React.createElement("strong", { className: "dm-regex-hit" }, "Regex match"), /* @__PURE__ */ React.createElement("a", { className: "dm-video-title", href: `/video/${video.id}`, onClick: (event) => {
     if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
       event.preventDefault();
       onOpen();

@@ -43,7 +43,7 @@ Duplicate Manager replaces Cove's built-in Duplicate Finder with workflows for r
 - Saved metadata-transfer defaults, including checked-by-default missing-value copying and optional conflict overwriting
 - Defaults under `Settings -> Extensions -> Installed -> Duplicate Manager`
 
-Version 2.1.12 requires Cove `1.5.1` or newer with the duplicate review migrations applied. Older Cove versions should keep using 2.0.3. Starting a deletion job uses Cove's authenticated extension API, so normal Cove video and image permissions remain in effect; the queued work then runs on Cove's server.
+Version 2.1.13 requires Cove `1.5.1` or newer with the duplicate review migrations applied. Older Cove versions should keep using 2.0.3. Starting a deletion job uses Cove's authenticated extension API, so normal Cove video and image permissions remain in effect; the queued work then runs on Cove's server.
 
 ## Build
 
@@ -65,7 +65,7 @@ Create an installable ZIP:
 .\scripts\package.ps1
 ```
 
-The package is written to `artifacts\io.github.jiwenjimiran.duplicate-manager-2.1.12.zip`.
+The package is written to `artifacts\io.github.jiwenjimiran.duplicate-manager-2.1.13.zip`.
 
 ## Upgrade from 1.6.0 or older
 
@@ -84,7 +84,7 @@ installation. This does not affect Cove video metadata or source files.
 
 1. Open Cove and go to `Settings -> Extensions -> Installed`.
 2. Choose **Install from URL**.
-3. Paste the direct URL for `io.github.jiwenjimiran.duplicate-manager-2.1.12.zip` from the GitHub release.
+3. Paste the direct URL for `io.github.jiwenjimiran.duplicate-manager-2.1.13.zip` from the GitHub release.
 4. Enable the extension if Cove does not enable it automatically, then reload Cove.
 5. Open Cove's existing **Duplicate Finder**. The extension replaces that page.
 
@@ -110,6 +110,22 @@ Cove's folder scoping, ignored-pair handling, cancellation, durable result reten
 bounded persisted groups. Search candidate counts, estimated memory, comparison counts,
 and result-group counts do not have admission caps. Large searches can take longer and
 use more actual server and browser memory. The metadata field/path validation remains.
+
+### Review misidentified videos
+
+In Same cover results, filter by title and full file path using case-insensitive JavaScript
+regular expressions without delimiters. Both rules must match the same video. A positive
+path rule accepts any matching file and a negative rule requires no matching files.
+Videos without visible file paths are excluded when filtering by path. Groups remain
+intact for comparison. **Select matches** replaces the selection across all result pages.
+
+**Clear metadata** in the video selection bar requires the enabled Clear All Metadata
+extension (tested against the 0.1.6 API). Review the settings snapshot before confirming.
+Clearing can include manual edits and works even if every video in a group is selected.
+The 10,000 video limit applies. **Identify after clearing metadata** defaults off.
+Keep this tab open until Identify is queued. If clearing fails or is cancelled, check
+Cove Jobs for partial changes. Identification runs only after full success and uses
+Cove defaults for the selected IDs. Rerun the search to see updated groups.
 
 ### Cover index
 
