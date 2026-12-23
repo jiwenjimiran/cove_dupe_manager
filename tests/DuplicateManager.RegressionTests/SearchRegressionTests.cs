@@ -177,6 +177,24 @@ internal static class SearchRegressionTests
         var clusters = DuplicateSearchExecutionService.CoverClusters([([1,2], 0UL), ([3], 255UL), ([4], 511UL)], 8, default)
             .Select(c => c.ToArray()).ToArray();
         Check(clusters.Length == 2 && clusters[0].SequenceEqual([1,2,3]), "Cover similarity chained beyond threshold.");
+        var config = new CoveConfiguration { GeneratedPath = cacheDir };
+        var screenshot = CoverSources.Screenshot(cacheDir, 355);
+        Directory.CreateDirectory(Path.GetDirectoryName(screenshot)!);
+        await using (var art = (await covers.GetBlobAsync("art"))!.Value.Stream)
+        await using (var output = File.Create(screenshot)) await art.CopyToAsync(output);
+        await db.Database.ExecuteSqlRawAsync("UPDATE videos SET ImageBlobId = 'art' WHERE Id = 351");
+        var sources = await CoverSources.ResolveAsync(db, config, [351,355], default);
+        Check(sources.Saved == 1 && sources.Videos.Count == 2, "Missing screenshot fallback.");
+        var combined = await index.ReadAsync(sources.Videos.Values, covers, true, new SilentProgress(), default, sources: sources);
+        Check(combined["art"] == combined[sources.Videos[355]] && combined["art"].Visual.HasValue, "Cross-source exact and visual matching failed.");
+        var previous = File.GetLastWriteTimeUtc(screenshot);
+        await using (var art = (await covers.GetBlobAsync("art-copy"))!.Value.Stream)
+        await using (var output = File.Create(screenshot)) await art.CopyToAsync(output);
+        File.SetLastWriteTimeUtc(screenshot, previous.AddMinutes(1));
+        var changed = await CoverSources.ResolveAsync(db, config, [351,355], default);
+        Check(!index.Snapshot(default).ContainsKey(changed.Videos[355]), "Stale screenshot still counted.");
+        var refreshed = await index.ReadAsync(changed.Videos.Values, covers, true, new SilentProgress(), default, sources: changed, prune: true);
+        Check(refreshed[changed.Videos[355]] == upgraded["art-copy"] && !index.Snapshot(default).ContainsKey(sources.Videos[355]), "Screenshot was not refreshed.");
         Directory.Delete(cacheDir, true);
 
         var chunks = DuplicateSearchExecutionService.SplitOversizedGroups([Enumerable.Range(1, 1001)]);

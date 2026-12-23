@@ -170,7 +170,7 @@ public sealed class DuplicateSearchJobService(
         "title" or "titleCover" => "title",
         "duration" => "duration",
         "durationFolder" => "duration in the same folder",
-        "cover" or "coverPhash" => "saved cover",
+        "cover" or "coverPhash" => "cover",
         "remoteId" => "remote ID",
         FilesMatchType => "files on the same video",
         _ => "file fingerprint",
@@ -183,7 +183,8 @@ public sealed class DuplicateSearchExecutionService(
     CoveConfiguration config,
     IBlobService? blobService = null,
     CoverIndex? coverIndex = null,
-    Func<CancellationToken, Task<DuplicateManagerSettings>>? loadSettings = null)
+    Func<CancellationToken, Task<DuplicateManagerSettings>>? loadSettings = null,
+    IStreamService? streams = null)
 {
     private const int QueryChunkSize = 4_000;
     private const int PersistGroupBatchSize = 250;
@@ -272,7 +273,7 @@ public sealed class DuplicateSearchExecutionService(
                     break;
                 case "coverPhash":
                 case "cover":
-                    progress.Report(0.1, "Comparing saved video covers");
+                    progress.Report(0.1, "Checking saved covers and screenshots");
                     groups = await FindCoverGroupsAsync(ids, search, ignored, memoryBudget, progress, ct);
                     break;
                 case "remoteId":
@@ -480,16 +481,10 @@ public sealed class DuplicateSearchExecutionService(
         var build = loadSettings == null || (await loadSettings(ct)).BuildCoverPhashIndex;
         if (visual && !build)
             throw new InvalidOperationException("Enable Build cover pHash index in Duplicate Manager settings to search similar covers.");
-        var videos = new Dictionary<int, string>();
-        foreach (var chunk in ids.Chunk(QueryChunkSize))
-        {
-            var rows = await db.Videos.AsNoTracking()
-                .Where(video => chunk.Contains(video.Id) && video.ImageBlobId != null)
-                .Select(video => new { video.Id, video.ImageBlobId }).ToListAsync(ct);
-            foreach (var row in rows)
-                if (!string.IsNullOrWhiteSpace(row.ImageBlobId)) videos[row.Id] = row.ImageBlobId;
-        }
-        var entries = await coverIndex.ReadAsync(videos.Values, blobService, build, progress, ct);
+        var sources = await CoverSources.ResolveAsync(db, config, ids, ct, progress);
+        var videos = sources.Videos;
+        var entries = await coverIndex.ReadAsync(videos.Values, blobService, build, progress, ct,
+            sources: sources, streams: streams);
         var exact = videos.Where(row => entries.ContainsKey(row.Value))
             .GroupBy(row => entries[row.Value].Exact)
             .Select(group => (Ids: group.Select(row => row.Key).ToArray(), Hash: entries[group.First().Value].Visual)).ToArray();

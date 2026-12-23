@@ -13,8 +13,28 @@ public sealed class CoverIndex(string directory)
     internal record Entry(string Exact, ulong? Visual);
     private readonly SemaphoreSlim gate = new(1);
 
+    internal Dictionary<string, Entry> Snapshot(CancellationToken ct)
+    {
+        var entries = new Dictionary<string, Entry>();
+        var file = Path.Combine(directory, "covers-v1.sqlite");
+        if (!File.Exists(file)) return entries;
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = file, Pooling = false, Mode = SqliteOpenMode.ReadOnly }.ToString());
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT id,ph FROM covers";
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            ct.ThrowIfCancellationRequested();
+            entries[reader.GetString(0)] = new("", reader.IsDBNull(1) ? null : unchecked((ulong)reader.GetInt64(1)));
+        }
+        return entries;
+    }
+
     internal async Task<Dictionary<string, Entry>> ReadAsync(IEnumerable<string> keys, IBlobService blobs,
-        bool buildVisual, IJobProgress progress, CancellationToken ct, bool prune = false)
+        bool buildVisual, IJobProgress progress, CancellationToken ct, bool prune = false,
+        CoverSources? sources = null, IStreamService? streams = null)
     {
         var ids = keys.Distinct(StringComparer.Ordinal).ToArray();
         var result = new Dictionary<string, Entry>(ids.Length);
@@ -44,6 +64,7 @@ public sealed class CoverIndex(string directory)
                     while (reader.Read())
                     {
                         if (buildVisual && reader.GetInt32(3) == 0) continue;
+                        if (sources?.Clips.ContainsKey(reader.GetString(0)) == true) continue;
                         result[reader.GetString(0)] = new(reader.GetString(1), reader.IsDBNull(2) ? null : unchecked((ulong)reader.GetInt64(2)));
                         reused++;
                     }
@@ -52,7 +73,7 @@ public sealed class CoverIndex(string directory)
                     ct.ThrowIfCancellationRequested();
                     if (!result.ContainsKey(id))
                     {
-                        var entry = await ComputeAsync(blobs, id, buildVisual, ct);
+                        var entry = await ComputeAsync(blobs, id, buildVisual, sources, streams, ct);
                         if (entry != null)
                         {
                             result[id] = entry;
@@ -64,7 +85,7 @@ public sealed class CoverIndex(string directory)
                     processed++;
                     if (processed % 32 == 0 || processed == ids.Length)
                         progress.Report(0.1 + 0.65 * processed / ids.Length,
-                            $"Covers {processed:N0}/{ids.Length:N0} · {reused:N0} cached · {skipped:N0} skipped · {unavailable:N0} exact only");
+                            $"Covers {processed:N0}/{ids.Length:N0} | {reused:N0} reused | {skipped:N0} skipped | {unavailable:N0} exact only");
                 }
                 if (pending.Count == 0 && !prune) continue;
                 using var tx = db.BeginTransaction();
@@ -99,14 +120,25 @@ public sealed class CoverIndex(string directory)
         finally { gate.Release(); }
     }
 
-    private static async Task<Entry?> ComputeAsync(IBlobService blobs, string id, bool visual, CancellationToken ct)
+    private static async Task<Entry?> ComputeAsync(IBlobService blobs, string id, bool visual, CoverSources? sources, IStreamService? streams, CancellationToken ct)
     {
         try
         {
-            var blob = await blobs.GetBlobAsync(id, ct);
-            if (blob == null) return null;
-            await using var stream = blob.Value.Stream;
+            Stream? input;
+            if (sources != null && sources.Files.TryGetValue(id, out var path))
+            {
+                input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
+                    65536, FileOptions.SequentialScan | FileOptions.Asynchronous);
+            }
+            else if (sources != null && sources.Clips.TryGetValue(id, out var clipId))
+                input = streams == null ? null : (await streams.GetVideoScreenshot(clipId, null, ct))?.stream;
+            else
+                input = (await blobs.GetBlobAsync(id, ct))?.Stream;
+            if (input == null) return null;
+            await using var stream = input;
             var sha = Convert.ToHexString(await SHA256.HashDataAsync(stream, ct));
+            if (sources != null && sources.Files.TryGetValue(id, out var shot)
+                && (CoverSources.Stamp(shot) is not string stamp || !id.EndsWith(":" + stamp, StringComparison.Ordinal))) return null;
             if (!visual || !stream.CanSeek) return new(sha, null);
             stream.Position = 0;
             try

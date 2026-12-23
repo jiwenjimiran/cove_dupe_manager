@@ -43,11 +43,11 @@ public sealed partial class DuplicateManagerExtension
 
     internal static bool ShouldRefresh(CoveEvent evt, IJobService jobs)
     {
-        if (evt.Type is EventType.VideoUpdated or EventType.VideoCreated or EventType.VideoDeleted) return true;
+        if (evt.Type is EventType.VideoUpdated or EventType.VideoCreated or EventType.VideoDeleted or EventType.GenerateCompleted) return true;
         if (evt.Type != EventType.ScanCompleted) return false;
         if (evt is not JobEvent job) return true;
         var type = jobs.GetJob(job.JobId)?.Type.ToLowerInvariant();
-        return type != null && (type == "scan" || type.Contains("identif") || type.Contains("scrap"));
+        return type != null && (type == "scan" || type.Contains("generate") || type.Contains("identif") || type.Contains("scrap"));
     }
 
     private async Task RefreshLaterAsync(IJobService jobs, IServiceScopeFactory scopes, CancellationTokenSource delay)
@@ -90,19 +90,29 @@ public sealed partial class DuplicateManagerExtension
                 if (automatic && !settings.AutoUpdateCoverIndex) return;
                 await using var scope = scopes.CreateAsyncScope();
                 var services = scope.ServiceProvider;
-                progress.Report(0.01, "Reading saved cover IDs");
-                var ids = await services.GetRequiredService<CoveContext>().Videos.AsNoTracking()
-                    .Where(v => v.ImageBlobId != null && v.ImageBlobId != "")
-                    .Select(v => v.ImageBlobId!).Distinct().ToListAsync(token);
-                var entries = await services.GetRequiredService<CoverIndex>().ReadAsync(ids,
-                    services.GetRequiredService<IBlobService>(), settings.BuildCoverPhashIndex, progress, token, prune: true);
-                progress.Report(1, $"{entries.Count:N0} exact · {entries.Values.Count(e => e.Visual.HasValue):N0} pHashes · {ids.Count - entries.Count:N0} skipped");
+                progress.Report(0, "Checking saved covers and screenshots");
+                var sources = await CoverSources.ResolveAsync(services.GetRequiredService<CoveContext>(),
+                    services.GetRequiredService<CoveConfiguration>(), null, token, progress);
+                var entries = await services.GetRequiredService<CoverIndex>().ReadAsync(sources.Videos.Values,
+                    services.GetRequiredService<IBlobService>(), settings.BuildCoverPhashIndex, progress, token,
+                    prune: true, sources: sources, streams: services.GetService<IStreamService>());
+                var indexed = sources.Videos.Values.Count(entries.ContainsKey);
+                progress.Report(1, $"{indexed:N0}/{sources.Total:N0} videos indexed | {entries.Values.Count(e => e.Visual.HasValue):N0} distinct pHashes | {sources.Total - indexed:N0} missing or skipped");
             });
         }
     }
 
     private void MapCoverJobs(IEndpointRouteBuilder endpoints)
     {
+        endpoints.MapGet("/api/ext/duplicate-manager/cover-index", async (HttpContext http) =>
+        {
+            var services = http.RequestServices;
+            var ct = http.RequestAborted;
+            var sources = await CoverSources.ResolveAsync(services.GetRequiredService<CoveContext>(),
+                services.GetRequiredService<CoveConfiguration>(), null, ct);
+            return Results.Ok(sources.Coverage(services.GetRequiredService<CoverIndex>().Snapshot(ct)));
+        }).RequireCovePermission("videos.read").RequireCovePermission("jobs.run");
+
         endpoints.MapPost("/api/ext/duplicate-manager/cover-index", (HttpContext http) =>
         {
             var services = http.RequestServices;

@@ -16,6 +16,39 @@ import { buildDeletionQueue, removeVideoIdsFromGroups, runDeletionJob, runImageB
 
 const { useEffect, useMemo, useRef, useState } = React;
 
+function CoverIndexPanel() {
+  const [coverage, setCoverage] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const url = "/api/ext/duplicate-manager/cover-index";
+  async function refresh() {
+    setBusy(true);
+    setError("");
+    try { setCoverage(await request(url)); }
+    catch (reason) { setError(reason.message); }
+    finally { setBusy(false); }
+  }
+  useEffect(() => { refresh(); }, []);
+  async function queue() {
+    setBusy(true);
+    setError("");
+    try { await request(url, { method: "POST" }); }
+    catch (reason) { setError(reason.message); }
+    finally { setBusy(false); }
+  }
+  const number = value => value.toLocaleString();
+  return <section className="dm-cover-index">
+    <div><strong>Library cover index</strong>
+      {coverage && <div>{number(coverage.indexed)} of {number(coverage.total)} videos indexed | {number(coverage.visual)} with pHash</div>}
+      {coverage && <small>{number(coverage.saved)} saved covers | {number(coverage.screenshots)} screenshot sources | {number(coverage.total - coverage.saved - coverage.screenshots)} without a source</small>}
+      <div><small>Build uses the whole library. Track progress in Cove Jobs.</small></div>
+      {error && <div role="alert">{error}</div>}
+    </div>
+    <button disabled={busy} onClick={refresh} title="Refresh coverage" aria-label="Refresh coverage"><RefreshCw size={16} /></button>
+    <button disabled={busy} onClick={queue}>Build cover index</button>
+  </section>;
+}
+
 function CoverControls({ settings, update }) {
   return <>
     <label className="dm-checkbox-row dm-folder-match">
@@ -331,6 +364,7 @@ export function DuplicateManagerPage({ onNavigate }) {
       <button className="dm-primary" disabled={loading || deletionPending} onClick={() => runSearch()}>{loading ? <Loader2 className="dm-spin" size={17} /> : <Search size={17} />}{loading ? "Searching" : "Find duplicates"}</button>
     </section>
 
+    {settings.matchType === "cover" && <CoverIndexPanel />}
     {loading && <div className="dm-alert"><Loader2 className="dm-spin" size={17} /><span>{searchProgress?.status === "loading" ? `Loading duplicate groups: ${searchProgress.loadedGroups} of ${searchProgress.totalGroups}` : `Background search ${searchProgress?.status || "starting"}. This may take a while.`}</span>{searchProgress?.jobId && searchProgress.status !== "loading" && <button onClick={() => cancelDuplicateSearch(searchProgress.jobId).catch(reason => setError(reason.message))}>Cancel search</button>}</div>}
     {error && <div className="dm-alert dm-error"><AlertTriangle size={17} /><span>{error}</span><button onClick={() => setError("")}><X size={15} /></button></div>}
     {deleteNotice && <div className="dm-alert dm-warning"><AlertTriangle size={17} /><span>{deleteNotice}</span><button onClick={() => setDeleteNotice("")}><X size={15} /></button></div>}
@@ -1091,7 +1125,7 @@ export function DuplicateManagerSettingsPanel() {
     {settings.mediaType === "videos" && <section><h4>Preferred codecs</h4><p>Used by custom ranking, best to worst.</p><input value={settings.preferredCodecs.join(", ")} onChange={(event) => update({ preferredCodecs: event.target.value.split(",").map((value) => value.trim()).filter(Boolean) })} /></section>}
     <section>
       <h4>Cover index</h4>
-      <p>Index saved covers across the library. Cove Jobs shows progress and lets you cancel. Run again to resume.</p>
+      <p>Index saved covers and fallback screenshots across the library. Cove Jobs shows progress and lets you cancel. Run again to resume.</p>
       <label className="dm-checkbox-row"><input type="checkbox" checked={settings.autoUpdateCoverIndex}
         onChange={event => update({ autoUpdateCoverIndex: event.target.checked })} />
         <span>Automatically update after scans, identification and scraping jobs</span></label>

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.12 - 2026-12-23
+
+- Match saved covers and fallback screenshots with exact and visual fingerprints.
+- Track screenshot changes, show full-library coverage and queue builds from Same cover.
+- Store the index outside the replaceable extension directory.
+
 ## 2.1.11 - 2026-12-23
 
 - Bundle ImageSharp so Cove can discover the extension on hosts without this image decoder.

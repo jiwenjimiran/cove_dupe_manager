@@ -945,3 +945,16 @@ button:disabled {
     flex-basis: calc(100% - 7rem);
   }
 }
+.dm-cover-index {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 14px 0;
+}
+.dm-cover-index > div {
+  flex: 1 1 320px;
+}
+.dm-cover-index small {
+  opacity: .8;
+}

@@ -43,7 +43,7 @@ Duplicate Manager replaces Cove's built-in Duplicate Finder with workflows for r
 - Saved metadata-transfer defaults, including checked-by-default missing-value copying and optional conflict overwriting
 - Defaults under `Settings -> Extensions -> Installed -> Duplicate Manager`
 
-Version 2.1.11 requires Cove `1.5.1` or newer with the duplicate review migrations applied. Older Cove versions should keep using 2.0.3. Starting a deletion job uses Cove's authenticated extension API, so normal Cove video and image permissions remain in effect; the queued work then runs on Cove's server.
+Version 2.1.12 requires Cove `1.5.1` or newer with the duplicate review migrations applied. Older Cove versions should keep using 2.0.3. Starting a deletion job uses Cove's authenticated extension API, so normal Cove video and image permissions remain in effect; the queued work then runs on Cove's server.
 
 ## Build
 
@@ -65,7 +65,7 @@ Create an installable ZIP:
 .\scripts\package.ps1
 ```
 
-The package is written to `artifacts\io.github.jiwenjimiran.duplicate-manager-2.1.11.zip`.
+The package is written to `artifacts\io.github.jiwenjimiran.duplicate-manager-2.1.12.zip`.
 
 ## Upgrade from 1.6.0 or older
 
@@ -84,7 +84,7 @@ installation. This does not affect Cove video metadata or source files.
 
 1. Open Cove and go to `Settings -> Extensions -> Installed`.
 2. Choose **Install from URL**.
-3. Paste the direct URL for `io.github.jiwenjimiran.duplicate-manager-2.1.11.zip` from the GitHub release.
+3. Paste the direct URL for `io.github.jiwenjimiran.duplicate-manager-2.1.12.zip` from the GitHub release.
 4. Enable the extension if Cove does not enable it automatically, then reload Cove.
 5. Open Cove's existing **Duplicate Finder**. The extension replaces that page.
 
@@ -113,12 +113,17 @@ use more actual server and browser memory. The metadata field/path validation re
 
 ### Cover index
 
-In Duplicate Manager settings, choose **Save and build cover index**. Monitor or cancel
+Before upgrading from 2.1.11, copy the existing `covers-v1.sqlite` from the installed extension
+folder into `extension-data/io.github.jiwenjimiran.duplicate-manager/` while indexing is idle.
+Cove replaces the old folder during installation. Without a copy, the next build regenerates fingerprints.
+
+Select **Same cover** and choose **Build cover index** to queue a full-library build.
+Refresh the library counts after the job completes. In settings, use **Save and build cover index**. Monitor or cancel
 the job in Cove Jobs. Run it again to resume from committed batches. Automatic updates
 are opt-in. The extension waits 15 seconds after scan, identification, scraping or video
-changes, then queues an incremental refresh. A full refresh checks saved cover IDs,
+changes, then queues an incremental refresh. A full refresh checks saved cover IDs and screenshot timestamps and sizes,
 prunes obsolete entries and reads only uncached images or those needing a pHash.
-Fingerprints live in the extension data directory in `covers-v1.sqlite`. No covers are copied.
+Fingerprints live under `extension-data/io.github.jiwenjimiran.duplicate-manager/covers-v1.sqlite`. No covers are copied.
 
 **Build cover pHash index** defaults on. Under Same cover, enable **Also display cover
 pHash matches** for visual matches within the chosen Hamming distance (default 8).
@@ -126,7 +131,7 @@ Review visual matches before cleanup. Cover searches fill missing index entries 
 the search job. The first run may take time on large libraries. Unsupported image
 formats still participate in exact matching.
 
-By default, **Same cover** groups videos with byte-identical saved Cove covers regardless of title or duration difference. Missing and unreadable covers are skipped. Folder scope and minimum length still apply.
+By default, **Same cover** groups videos with byte-identical covers (saved artwork first, then generated screenshots) regardless of title or duration difference. Missing and unreadable covers are skipped. Folder scope and minimum length still apply.
 
 Video title matching supports a minimum normalized title length (integer characters, default 0)
 and a maximum duration delta (seconds, default 10). It compares the longest file duration
