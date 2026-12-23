@@ -1,6 +1,6 @@
 param(
     [string]$Configuration = "Release",
-    [string]$Version = "2.1.10",
+    [string]$Version = "2.1.11",
     [switch]$NoRestore,
     [string]$CoveSourceRoot
 )
@@ -60,5 +60,6 @@ dotnet build $project -c $Configuration @buildArgs --no-restore
 if ($LASTEXITCODE -ne 0) { throw "Extension build failed with exit code $LASTEXITCODE." }
 dotnet publish $project -c $Configuration -o $publishDir @buildArgs -p:BuildProjectReferences=false --no-build --no-restore
 if ($LASTEXITCODE -ne 0) { throw "Extension publish failed with exit code $LASTEXITCODE." }
+if (-not (Test-Path (Join-Path $publishDir "SixLabors.ImageSharp.dll"))) { throw "Missing ImageSharp runtime." }
 Compress-Archive -Path (Join-Path $publishDir "*") -DestinationPath $zipPath -CompressionLevel Optimal
 Write-Output $zipPath

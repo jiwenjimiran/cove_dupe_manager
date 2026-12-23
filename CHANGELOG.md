@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.11 - 2026-12-23
+
+- Bundle ImageSharp so Cove can discover the extension on hosts without this image decoder.
+
 ## 2.1.10 - 2026-12-23
 
 - Add Same cover video matching independent of title and duration difference.

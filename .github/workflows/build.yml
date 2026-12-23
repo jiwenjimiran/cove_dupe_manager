@@ -53,12 +53,13 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             echo "value=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
           else
-            echo "value=2.1.10" >> "$GITHUB_OUTPUT"
+            echo "value=2.1.11" >> "$GITHUB_OUTPUT"
           fi
       - name: Package
         shell: bash
         run: |
           cd artifacts/extension
+          test -s SixLabors.ImageSharp.dll
           zip -r ../../${{ env.EXTENSION_ID }}-${{ steps.version.outputs.value }}.zip .
       - uses: actions/upload-artifact@v6
         with:
